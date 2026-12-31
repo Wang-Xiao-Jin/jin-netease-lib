@@ -96,6 +96,65 @@ def manifold(a, b, normal, offset=ZERO):
     return (point,)
 
 
+def reaction_arm(points, pivot):
+    """Horizontal lever from the mass centre to the closest load-bearing point."""
+    vertices = sorted(set((p[0]-pivot[0], p[2]-pivot[2]) for p in points))
+    if not vertices:
+        return ZERO
+    def side(a, b, c):
+        return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+    def chain(seq):
+        out = []
+        for p in seq:
+            while len(out) >= 2 and side(out[-2], out[-1], p) <= 0.:
+                out.pop()
+            out.append(p)
+        return out[:-1]
+    hull = chain(vertices) + chain(reversed(vertices)) or vertices
+    best = None
+    inside = len(hull) >= 3
+    for i, end in enumerate(hull):
+        start = hull[i-1]
+        if side(start, end, (0., 0.)) < 0.:
+            inside = False
+        x, z = start
+        dx, dz = end[0]-x, end[1]-z
+        length = dx*dx + dz*dz
+        t = max(0., min(1., -(x*dx+z*dz)/length)) if length else 0.
+        x, z = x + dx*t, z + dz*t
+        entry = x*x + z*z, x, z
+        if best is None or entry < best:
+            best = entry
+    if inside or best[0] <= placement.EPSILON**2:
+        return ZERO
+    return best[1], 0., best[2]
+
+
+def bearing_patch(boxes, pivot, contacts):
+    # Only level box faces can form a planar bridge. Curves, edges and
+    # compound shapes retain their existing lowest-feature response.
+    if len(boxes) != 1 or isinstance(boxes[0], placement.HullBox):
+        return None
+    box = boxes[0]
+    if max(abs(a[1]) for a in box.axes) < .99998:
+        return None
+    points, bases = [], []
+    for other, parts in contacts:
+        if len(parts) != 1:
+            return None
+        part = parts[0]
+        if isinstance(part, placement.HullBox) or max(abs(a[1]) for a in part.axes) < .99998:
+            return None
+        face = manifold(box, part, placement.UP)
+        if len(face) < 3:
+            return None
+        points.extend(face)
+        bases.append(other)
+    if points:
+        return reaction_arm(points, pivot), tuple(bases)
+    return None
+
+
 def spin_response(body, shape, axes, mass, arm, normal, opts):
     if not opts['contact_torque'] or all(opts['lock_rotation']):
         return ZERO, 0.
@@ -190,6 +249,7 @@ class Neighbors(object):
         self.envelopes = {}
         self.poses = {}
         self.horizontal = {}
+        self.bearings = {}
         self.ordinary = {}
         self.props = {}
         self.pairs = set()
@@ -261,6 +321,14 @@ class Neighbors(object):
         self.envelopes.pop(body.actor, None)
         self.horizontal.pop(body.actor, None)
         return boxes
+
+    def remember_motion(self, actor, boxes, speed):
+        # Only reuse an envelope for the exact sampled pose. Horizontal
+        # bounds include stationary bodies as well as the predicted motion.
+        if actor not in self.envelopes:
+            self.envelopes[actor] = bounds(boxes)
+        self.horizontal[actor] = (self.grounded.get(actor),
+                                  planar_bounds(self.envelopes[actor], speed, self.step))
 
     def prop(self, actor):
         if actor not in self.props:
@@ -360,6 +428,8 @@ class Neighbors(object):
 
     def transfer(self, body, box, boxes, velocity):
         support = None
+        candidates = []
+        self.bearings.pop(body.actor, None)
         ignored = self.policy.ignore_pair(self.world, body)
         actors = self.actors(box, space.scale(velocity, self.step))
         moving = None
@@ -375,8 +445,6 @@ class Neighbors(object):
             moving = turn_envelope(boxes, pivot, space.scale(spin, self.step))
             planar = planar_bounds(moving, velocity, self.step)
         for actor in actors:
-            if actor in ignored or actor == body.actor or actor not in self.world.props:
-                continue
             if planar:
                 entry = self.horizontal.get(actor)
                 if entry and entry[0] is self.grounded.get(actor):
@@ -384,6 +452,8 @@ class Neighbors(object):
                     if (planar[1] < area[0] or planar[0] > area[1] or
                             planar[3] < area[2] or planar[2] > area[3]):
                         continue
+            if actor in ignored or actor == body.actor or actor not in self.world.props:
+                continue
             pair = frozenset((body.actor, actor))
             if pair in self.pairs or pair in self.policy.exclusions:
                 continue
@@ -417,8 +487,7 @@ class Neighbors(object):
                 if planar and (not entry or entry[0] is not self.grounded.get(actor)):
                     # Include zero travel as well as the current velocity so
                     # a newly parked body remains inside the interval.
-                    self.horizontal[actor] = (self.grounded.get(actor),
-                                              planar_bounds(self.envelopes[actor], speed, self.step))
+                    self.remember_motion(actor, others, speed)
                 if not reachable(moving, self.envelopes[actor], relative):
                     continue
             hit = self.contact(body, other, boxes, others, relative)
@@ -459,11 +528,18 @@ class Neighbors(object):
             if base is not None and hit[1][1] > 0.999 and not self.policy.active(body):
                 if support is None or hit[0] < support[0][0]:
                     support = hit, other, base
+                if body.options['support_polygon'] and body.options['manifold'] and hit[0] <= .025:
+                    candidates.append((other, others))
                 continue
             velocity = self.respond(body, boxes, velocity, other, others, speed, hit, amount, fixed)
             # Both linear and angular velocities may have changed.
             planar = moving = None
             self.horizontal.pop(body.actor, None)
+        if candidates:
+            pivot = center_of(self.policy.shapes[body.kind], boxes[0])
+            patch = bearing_patch(boxes, pivot, candidates)
+            if patch:
+                self.bearings[body.actor] = patch
         return velocity, support
 
     def respond(self, body, boxes, velocity, other, others, speed, hit, amount, fixed):
@@ -507,6 +583,7 @@ class Neighbors(object):
                 return velocity
             self.props.pop(other.actor, None)
             self.horizontal.pop(other.actor, None)
+            self.grounded.pop(other.actor, None)
         self.record(body, point, n, impulse)
         if not fixed:
             self.record(other, point, space.scale(n, -1), impulse)

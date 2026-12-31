@@ -463,6 +463,65 @@ class ApiTest(unittest.TestCase):
                 h = planar_bounds(two,second,1.)
                 self.assertTrue(l[1]>=h[0] and l[0]<=h[1] and l[3]>=h[2] and l[2]<=h[3])
 
+    def test_projection_of_mass_onto_support_patch(self):
+        from jin_netease_lib.contacts import reaction_arm
+        top = (0.,1.,0.)
+        points = [(-1.,0.,-1.),(-1.,0.,1.),(1.,0.,1.),(1.,0.,-1.)]
+        self.assertEqual(reaction_arm(points+points,top), (0.,0.,0.))
+        self.assertEqual(reaction_arm(points[:2],top), (-1.,0.,0.))
+        self.assertEqual(reaction_arm(points,(2.,1.,2.)), (-1.,0.,-1.))
+        self.assertEqual(reaction_arm(points[:1],top), (-1.,0.,-1.))
+
+    def test_bridge_sleeps_on_both_and_tips_if_either_disappears(self):
+        for remove in ('left','right'):
+            self.setUp()
+            self.scene.solid.add((0,0,0))
+            for name,x in [('left',.17),('right',.83)]:
+                b = self.create(name,(x,1.,.5))
+                self.world.rest.park(b,b.phys.pos,b.phys.rotation)
+            top = self.create('top',(.5,2.,.5))
+            for _ in range(6):
+                self.tick()
+                top.phys.velocity = (0.,0.,0.)
+            self.assertTrue(top.parked)
+            self.assertEqual(set(b.actor for b in top.supporters),set(['left','right']))
+            self.world.remove(remove)
+            del self.scene.actors[remove]
+            self.tick()
+            self.assertFalse(top.parked)
+            self.assertGreater(top.phys.spin[2]*(1 if remove=='left' else -1),.001)
+
+    def test_overhang_switch_and_friction_threshold(self):
+        from jin_netease_lib.step import slide
+        from jin_netease_lib.geometry import UP
+        from jin_netease_lib.sweep import ZERO
+        self.assertEqual(slide((.7,0.,0.),UP,1.,.4,static=.8), ZERO)
+        self.assertAlmostEqual(slide((1.,0.,0.),UP,1.,.4,static=.8)[0],.6)
+        self.assertAlmostEqual(slide((.7,0.,0.),UP,1.,.4,[( (1.,0.,0.),.2)],.8)[0],.2)
+        self.scene.solid.add((0,0,0))
+        b = self.create('base',(.17,1.,.5))
+        self.world.rest.park(b,b.phys.pos,b.phys.rotation)
+        top = self.create('top',(.5,2.,.5))
+        top.configure(support_polygon=False)
+        self.tick()
+        self.assertEqual(top.phys.spin,ZERO)
+        self.world.rest.park(top,top.phys.pos,top.phys.rotation,b)
+        self.assertTrue(top.parked)
+        top.configure(support_polygon=True)
+        top.phys.velocity = ZERO
+        self.tick()
+        self.assertLess(top.phys.spin[2],0.)
+
+    def test_sweep_fast_path_is_local_to_one_cast(self):
+        from jin_netease_lib import geometry as g, sweep
+        terrain = sweep.Terrain(self.scene, 0)
+        self.scene.solid.add((0,0,0))
+        box = g.Box((.5,1.5,.5),(.25,.5,.25),g.WORLD_AXES)
+        terrain.contacts((box,),box.center,(0.,-.1,0.),(0.,.12,0.))
+        self.assertTrue(terrain.flat_clear)
+        terrain.contacts((box,),box.center,(.1,-.1,0.),(0.,.12,0.))
+        self.assertFalse(terrain.flat_clear)
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

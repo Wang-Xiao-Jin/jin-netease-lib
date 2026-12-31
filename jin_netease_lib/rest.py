@@ -96,7 +96,10 @@ class Resting(object):
         body.rest_sample = None
         body.parked = True
         body.supporter = base
+        body.supporters = ()
         body.support_epoch = self.policy.settings.epoch
+        options = self.policy.settings.resolve(body)
+        body.patch_enabled = options['support_polygon'] and options['manifold']
         body.origin = foot
         self.policy.parked(self.world, body, rotation)
         body.buckets = tuple((body.dimension, cell) for cell in cells(low, high))
@@ -116,10 +119,12 @@ class Resting(object):
         body.buckets = ()
         body.parked = False
         body.supporter = None
+        body.supporters = ()
 
     def sleeping(self, body):
         base = body.supporter
-        if base is not None and (not base.parked or self.world.props.get(base.actor) is not base):
+        supports = getattr(body, 'supporters', ()) or ((base,) if base is not None else ())
+        if any(not b.parked or self.world.props.get(b.actor) is not b for b in supports):
             return not body.activate(self.world)
         step = self.steps.get(body.dimension, 0)
         # Selection, statistics and another body's overrides need no wake.
@@ -130,7 +135,10 @@ class Resting(object):
             if base is None:
                 supported = cfg.rule(body, 'block', A_ONLY)[0] == A_ONLY
             else:
-                supported = cfg.rule(body, cfg.layer(base), BOTH)[0] in (BOTH, A_ONLY)
+                opts = cfg.resolve(body)
+                enabled = opts['support_polygon'] and opts['manifold']
+                supported = (enabled == body.patch_enabled and all(
+                    cfg.rule(body, cfg.layer(b), BOTH)[0] in (BOTH, A_ONLY) for b in supports))
             if not supported:
                 return not body.activate(self.world)
             body.support_epoch = cfg.epoch

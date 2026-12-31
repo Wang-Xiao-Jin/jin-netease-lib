@@ -227,6 +227,7 @@ class Terrain(object):
         self.dimension = dimension
         self.cache = {}
         self.fast_sweep = True
+        self.flat_clear = False
         self.axes_cache = {}
         self.angular_ccd = True
 
@@ -273,9 +274,13 @@ class Terrain(object):
         return spin_limit(boxes, obstacles, pivot, travel, turn, radius * sqrt(space.dot(turn, turn)), self.angular_ccd)
 
     def contacts(self, boxes, pivot, travel, turn, flight=False):
+        self.flat_clear = False
         angle = sqrt(space.dot(turn, turn))
-        radius = max(sqrt(sum((abs(space.dot(space.subtract(box.center, pivot), axis)) + half) ** 2
-                              for axis, half in zip(box.axes, box.half))) for box in boxes)
+        if len(boxes) == 1 and boxes[0].center == pivot:
+            radius = sqrt(space.dot(boxes[0].half, boxes[0].half))
+        else:
+            radius = max(sqrt(sum((abs(space.dot(space.subtract(box.center, pivot), axis)) + half) ** 2
+                                  for axis, half in zip(box.axes, box.half))) for box in boxes)
         arc = angle * radius
         limits = bounds(boxes)
         region = rotation_bounds(limits, pivot, turn, radius)
@@ -287,6 +292,7 @@ class Terrain(object):
         if self.fast_sweep and not flight:
             floor = floor_descent(boxes, obstacles, limits, travel, turn)
             if floor:
+                self.flat_clear = True
                 return [floor], 1.
         basis = boxes[0].axes
         if self.fast_sweep:

@@ -12,12 +12,12 @@ MAX_SPIN = 24.0
 REST_SPEED = 1.8
 
 
-def slide(velocity, normal, pressure, friction, separating=()):
+def slide(velocity, normal, pressure, friction, separating=(), static=0.):
     tangent = space.subtract(velocity, space.scale(normal, space.dot(velocity, normal)))
     length = sqrt(space.dot(tangent, tangent))
     if length < 1e-8:
         return velocity
-    braking = min(1.0, friction * pressure / length)
+    braking = 1.0 if length <= static * pressure else min(1.0, friction * pressure / length)
     for direction, limit in separating:
         outward = space.dot(tangent, direction)
         if outward > 0:
@@ -229,6 +229,7 @@ class Frame(object):
         response = self.neighbors.push(body, box, forecast, host or ignored, boxes)
         moving, support = self.neighbors.transfer(body, box, boxes, response)
         base = support[1] if support else None
+        arm, bases = self.neighbors.bearings.get(actor, (ZERO, ()))
         if (self.rest is not None and self.rest.buckets
                 and (pending != ZERO or space.dot(velocity, velocity) > 0.01 ** 2
                      or space.dot(spin, spin) > 0.01 ** 2)):
@@ -236,11 +237,14 @@ class Frame(object):
             arc = min(radius * 2, sqrt(space.dot(spin, spin)) * radius * self.step)
             self.rest.moving(body, pivot, half, space.scale(forecast, self.step), arc, base)
         curved = isinstance(boxes[0], placement.HullBox)
-        if (not fields and not curved and actor not in self.grouped and options['sleep']
+        if (arm == ZERO and all(b.parked for b in bases)
+                and not fields and not curved and actor not in self.grouped and options['sleep']
                 and not release and not link and not self.policy.active(body) and body.rest is not None
                 and not body.restoring and pending == ZERO and moving == forecast
                 and space.dot(velocity, velocity) < 0.32 ** 2 and space.dot(spin, spin) < 0.65 ** 2):
             if body.rest.settled(body, foot, rotation, base):
+                if len(bases) > 1:
+                    body.supporters = bases
                 return
         else:
             body.rest_sample = None
@@ -258,7 +262,14 @@ class Frame(object):
             corrected = tuple(0. if flag else v for flag, v in zip(options['lock_translation'], corrected))
         if any(options['lock_rotation']):
             angular = tuple(0. if flag else v for flag, v in zip(options['lock_rotation'], angular))
+        if actor in self.neighbors.grounded:
+            self.neighbors.grounded[actor] = corrected
+            if options['swept_bounds'] and self.neighbors.horizontal:
+                self.neighbors.remember_motion(actor, boxes, corrected)
+        elif launch or fields or corrected != forecast:
+            self.neighbors.horizontal.pop(actor, None)
         if launch or fields or corrected != forecast:
+            self.neighbors.props.pop(actor, None)
             value = velocity if not fields and corrected == forecast else space.subtract(corrected, change)
             if not phys.SetLinearVelocity(value):
                 return
@@ -281,6 +292,7 @@ class Frame(object):
             restitution = opts['restitution']
         separating = self.neighbors.separating.get(body.actor, ())
         bearing = False
+        flat_clear = False
         penetration = 0.0
         if support:
             (fraction, normal, depth), base, speed = support
@@ -291,7 +303,7 @@ class Frame(object):
             lift = min(3.0, max(0.0, depth) * 0.6 / self.step)
             relative = space.add(relative, (0, closing * (1.0 - fraction) + lift, 0))
             if fraction <= 0.025:
-                relative = slide(relative, placement.UP, closing, friction, separating)
+                relative = slide(relative, placement.UP, closing, friction, separating, static)
             velocity = space.add(speed, relative)
             bearing = True
             if closing * fraction > 0:
@@ -303,6 +315,7 @@ class Frame(object):
             self.terrain.angular_ccd = opts["angular_ccd"]
             hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
                                            space.scale(spin, self.step), flight=propelled)
+            flat_clear = self.terrain.flat_clear
         if hits and propelled:
             self.policy.terrain_hit(self.world, body)
         for fraction, normal, depth in hits:
@@ -317,7 +330,7 @@ class Frame(object):
             allowed = max(0.0, closing * fraction - placement.EPSILON / self.step)
             velocity = space.add(velocity, space.scale(normal, closing - allowed))
             if fraction <= 0.025:
-                velocity = slide(velocity, normal, closing, friction, separating if normal[1] > 0.999 else ())
+                velocity = slide(velocity, normal, closing, friction, separating if normal[1] > 0.999 else (), static)
             if normal[1] > 0.999 and not propelled:
                 bearing = True
                 penetration = depth
@@ -331,7 +344,15 @@ class Frame(object):
             if allowed or outgoing:
                 self.impacts.setdefault(body, []).append((normal, outgoing))
         if bearing:
-            velocity, spin = self.balance(body, boxes, pivot, velocity, spin, static, penetration)
+            # A pure yaw about the centre keeps the same height. The first
+            # cast already checked the entire yaw envelope for higher obstacles.
+            if (flat_clear and not support and boxes[0].center == pivot and
+                    velocity[0] == velocity[2] == spin[0] == spin[2] == 0.):
+                spin = space.scale(spin, max(0., 1. - static*self.step*6.))
+                if space.dot(spin, spin) < 1e-10:
+                    spin = ZERO
+            else:
+                velocity, spin = self.balance(body, boxes, pivot, velocity, spin, static, penetration)
             self.neighbors.grounded[body.actor] = velocity
         elif turn < 1.0:
             spin = space.scale(spin, turn)
@@ -355,6 +376,9 @@ class Frame(object):
                     arm = space.add(arm, space.scale(axis, -half if axis[1] > 0 else half))
             arms.append(arm)
         arm = tuple(sum(values) / float(len(arms)) for values in zip(*arms))
+        edge = self.neighbors.bearings.get(body.actor, (ZERO, ()))[0]
+        if edge != ZERO:
+            arm = edge[0], arm[1], edge[2]
         inertia = radius * radius / 3.0 + space.dot(arm, arm)
         torque = space.scale(space.cross(arm, placement.UP), self.policy.gravity * self.step / inertia)
         spin = space.scale(space.add(spin, torque), max(0.0, 1.0 - friction * self.step * 6.0))
@@ -366,7 +390,7 @@ class Frame(object):
             error = space.scale(error, -1)
         tilt = sqrt(space.dot(error, error))
         speed = sqrt(spin[0] ** 2 + spin[2] ** 2)
-        if (not isinstance(boxes[0], placement.HullBox) and tilt < 0.15 and speed ** 2 * radius < self.policy.gravity
+        if (edge == ZERO and not isinstance(boxes[0], placement.HullBox) and tilt < 0.15 and speed ** 2 * radius < self.policy.gravity
                 and ((speed < 0.05 and tilt < 0.005) or space.dot(error, spin) * self.step >= tilt * tilt > 0)):
             spin = (error[0] / self.step, spin[1], error[2] / self.step)
         if space.dot(spin, spin) < 1e-10:
