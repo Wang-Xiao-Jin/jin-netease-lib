@@ -2,6 +2,7 @@
 from math import sqrt
 from itertools import product
 from jin_netease_lib.settings import A_ONLY
+from jin_netease_lib.model import field_delta
 
 from jin_netease_lib import geometry as placement, space
 from jin_netease_lib.contacts import Neighbors
@@ -168,8 +169,9 @@ class Frame(object):
         actor, phys = body.actor, body.phys
         changed = body.options_epoch >= 0 and body.options_epoch != self.settings.epoch
         options = self.settings.resolve(body)
+        fields = options['air_drag'] or options['water_drag'] or options['buoyancy']
         disabled = not options['gravity_enabled']
-        if disabled != body.gravity_disabled or (body.parked and (changed or not options['sleep'])):
+        if disabled != body.gravity_disabled or (body.parked and (fields or changed or not options['sleep'])):
             if not body.activate(self.world):
                 return
             if disabled != body.gravity_disabled:
@@ -194,7 +196,7 @@ class Frame(object):
         rotation = rotation or (release.rotation if launch else phys.GetQuaternion())
         if not foot or not rotation:
             return
-        if sleeping and options['sleep'] and not self.policy.active(body) and not link:
+        if sleeping and not fields and options['sleep'] and not self.policy.active(body) and not link:
             if body.rest is None:
                 return
             if not body.restoring and body.rest.settled(body, foot, rotation, sleeping=True):
@@ -207,8 +209,16 @@ class Frame(object):
         forecast = space.add(velocity, change)
         spin = release.spin if launch else ZERO if sleeping else phys.GetAngularVelocity() or ZERO
         radius = self.policy.shapes[body.kind].radius
-        pivot = space.add(foot, space.scale(space.up_axis(rotation), self.policy.shapes[body.kind].half[1]))
+        shape = self.policy.shapes[body.kind]
+        pivot = space.add(foot, space.rotate(shape.center, rotation)) if shape.custom_center else space.add(
+            foot, space.scale(space.up_axis(rotation), shape.half[1]))
         boxes = tuple(placement.Box(*box) for box in self.policy.shapes[body.kind].boxes(foot, rotation))
+        if fields:
+            sample = self.policy.medium(body, pivot) if self.policy.medium else {}
+            forecast = space.add(forecast, field_delta(shape, phys.GetMass(), boxes, velocity,
+                                                       options, sample or {}, self.policy.gravity, self.step))
+        if options['debug_draw'] and self.policy.debug_draw:
+            self.policy.debug_draw(body, boxes, pivot, ())
         box = boxes[0] if len(boxes) == 1 else placement.Box(
             pivot, self.policy.shapes[body.kind].half, boxes[0].axes)
         ignored = release.thrower if release and release.inside_thrower(self.world, body, box) else None
@@ -222,7 +232,7 @@ class Frame(object):
             half = tuple(box.radius(axis) for axis in placement.WORLD_AXES)
             arc = min(radius * 2, sqrt(space.dot(spin, spin)) * radius * self.step)
             self.rest.moving(body, pivot, half, space.scale(forecast, self.step), arc, base)
-        if (actor not in self.grouped and options['sleep'] and not release and not link and not self.policy.active(body) and body.rest is not None
+        if (not fields and actor not in self.grouped and options['sleep'] and not release and not link and not self.policy.active(body) and body.rest is not None
                 and not body.restoring and pending == ZERO and moving == forecast
                 and space.dot(velocity, velocity) < 0.32 ** 2 and space.dot(spin, spin) < 0.65 ** 2):
             if body.rest.settled(body, foot, rotation, base):
@@ -230,7 +240,7 @@ class Frame(object):
         else:
             body.rest_sample = None
         incoming_spin = self.neighbors.spins.pop(actor, spin)
-        if (actor in self.grouped and options['joint_support'] and not release and not host
+        if (not fields and actor in self.grouped and options['joint_support'] and not release and not host
                 and options['gravity_enabled'] and not self.policy.active(body)
                 and not any(options['lock_translation']) and not any(options['lock_rotation'])
                 and pending == ZERO and not support and moving == forecast and spin == incoming_spin
@@ -243,8 +253,8 @@ class Frame(object):
             corrected = tuple(0. if flag else v for flag, v in zip(options['lock_translation'], corrected))
         if any(options['lock_rotation']):
             angular = tuple(0. if flag else v for flag, v in zip(options['lock_rotation'], angular))
-        if launch or corrected != forecast:
-            value = velocity if corrected == forecast else space.subtract(corrected, change)
+        if launch or fields or corrected != forecast:
+            value = velocity if not fields and corrected == forecast else space.subtract(corrected, change)
             if not phys.SetLinearVelocity(value):
                 return
         if launch or angular != spin:
@@ -293,6 +303,11 @@ class Frame(object):
             closing = -space.dot(velocity, normal)
             if closing <= 0:
                 continue
+            if opts['break_impulse'] or opts['debug_draw']:
+                box = min(boxes, key=lambda b: space.dot(b.center, normal) - b.radius(normal))
+                point = space.add(space.subtract(box.center, space.scale(normal, box.radius(normal))),
+                                  space.scale(velocity, fraction*self.step))
+                self.neighbors.record(body, point, normal, closing * (body.phys.GetMass() or 0.))
             allowed = max(0.0, closing * fraction - placement.EPSILON / self.step)
             velocity = space.add(velocity, space.scale(normal, closing - allowed))
             if fraction <= 0.025:
@@ -363,6 +378,15 @@ class Frame(object):
 
     def finish(self):
         self._finish_impacts()
+        if self.policy.debug_draw:
+            for actor, point, normal, magnitude in self.neighbors.markers:
+                body = self.world.props.get(actor)
+                if body:
+                    self.policy.debug_draw(body, (), None, ((point, normal, magnitude),))
+        if self.policy.fracture:
+            for body, (magnitude, point, normal) in self.neighbors.damage.items():
+                if self.world.props.get(body.actor) is body and not body.fractured:
+                    body.fractured = self.policy.fracture(body, magnitude, point, normal) is not False
         self.settings.deliver(self.dimension, self.neighbors.events)
 
     def _finish_impacts(self):

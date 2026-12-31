@@ -28,6 +28,7 @@ class Body(object):
         self.options_epoch = -1
         self.gravity_disabled = False
         self.owner = None
+        self.fractured = False
         self.anchored = False
         self.actor, self.kind, self.dimension = actor, kind, dimension
         self.phys = phys
@@ -94,7 +95,20 @@ class Body(object):
         if point is None or (not contact and not self.options['external_torque']):
             applied = self.phys.AddForce(force, world.enums.PxForceMode.eIMPULSE)
         else:
-            applied = self.phys.AddForceAtPos(force, world.enums.PxForceMode.eIMPULSE, tuple(point))
+            shape = world.policy.shapes[self.kind] if self.owner else None
+            if shape and shape.custom_inertia:
+                rotation = self.phys.GetQuaternion()
+                pivot = space.add(world.pos(self.actor), space.rotate(shape.center, rotation))
+                torque = space.unrotate(space.cross(space.subtract(point, pivot), velocity_change), rotation)
+                delta = space.rotate(tuple(t / i for t, i in zip(torque, shape.inertia)), rotation)
+                spin = self.phys.GetAngularVelocity() or ZERO
+                if not self.phys.SetAngularVelocity(space.add(spin, delta)):
+                    return False
+                applied = self.phys.AddForce(force, world.enums.PxForceMode.eIMPULSE)
+                if not applied:
+                    self.phys.SetAngularVelocity(spin)
+            else:
+                applied = self.phys.AddForceAtPos(force, world.enums.PxForceMode.eIMPULSE, tuple(point))
         if applied:
             if before and before == self.phys.GetLinearVelocity():
                 self.pending_at = before
@@ -115,6 +129,7 @@ class Physics(object):
     def __init__(self, factory, level, enums, policy, viewpoints=tuple):
         self.level = level
         self.joints = set()
+        self.meshes = {}
         self.factory = factory
         self.blocks = factory.CreateBlockInfo(level)
         self.game = factory.CreateGame(level)
@@ -140,6 +155,8 @@ class Physics(object):
                 raise RuntimeError("CreatePxActor failed")
             if not add_triggers(phys, shape.parts, density):
                 raise RuntimeError("Box trigger setup failed; discard the partial actor")
+            if shape.custom_center and not phys.SetCMassLocalPose(shape.center):
+                raise RuntimeError('Custom center failed; discard partial actor')
             phys.SetMaxAngularVelocity(MAX_SPIN)
         body = self.props[actor] = Body(actor, kind, dimension, phys, self.rest)
         body.owner = self

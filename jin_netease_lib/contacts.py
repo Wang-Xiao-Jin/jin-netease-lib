@@ -103,7 +103,7 @@ def spin_response(body, shape, axes, mass, arm, normal, opts):
     if space.dot(torque, torque) < 1e-12:
         return ZERO, 0.
     get_tensor = getattr(body.phys, 'GetMassSpaceInertiaTensor', None)
-    tensor = get_tensor() if get_tensor else None
+    tensor = get_tensor() if get_tensor and not shape.custom_inertia else None
     if not isinstance(tensor, (tuple, list)) or len(tensor) != 3 or min(tensor) <= 1e-9:
         tensor = tuple(mass * x for x in shape.inertia)
     delta = ZERO
@@ -153,6 +153,17 @@ class Neighbors(object):
         self.pairs = set()
         self.grounded = {}
         self.separating = {}
+        self.damage = {}
+        self.markers = []
+
+    def record(self, body, point, normal, impulse):
+        opts = body.options
+        if opts['debug_draw']:
+            self.markers.append((body.actor, point, normal, impulse))
+        threshold = opts['break_impulse']
+        if threshold and impulse >= threshold and not body.fractured:
+            if body not in self.damage or self.damage[body][0] < impulse:
+                self.damage[body] = impulse, point, normal
 
     def cell_actors(self, key):
         if key not in self.cells:
@@ -313,6 +324,7 @@ class Neighbors(object):
         inverse = 1. / ma + (0. if fixed else 1. / mb)
         delta, arm, target = ZERO, ZERO, None
         active = cfg['contact_torque'] or (cfg2 and cfg2['contact_torque'])
+        point = boxes[0].center
         if active:
             shape = self.policy.shapes[body.kind]
             travel = space.scale(space.subtract(velocity, speed), self.step)
@@ -341,6 +353,9 @@ class Neighbors(object):
             if not other.impulse(self.world, space.scale(n, -impulse / mb), target, contact=True):
                 return velocity
             self.props.pop(other.actor, None)
+        self.record(body, point, n, impulse)
+        if not fixed:
+            self.record(other, point, space.scale(n, -1), impulse)
         if delta != ZERO:
             self.spins[body.actor] = space.add(self.spins.get(body.actor, ZERO), space.scale(delta, impulse))
         return space.add(velocity, space.scale(n, impulse / ma))

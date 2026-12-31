@@ -188,6 +188,81 @@ class ApiTest(unittest.TestCase):
         self.tick()
         self.assertFalse(body.options['joint_support'])
 
+    def test_fluid_force_debug_and_switches(self):
+        body = self.create()
+        lines = []
+        self.world.policy.debug_draw = px.DebugLines(lambda a, b, kind: lines.append(kind))
+        self.world.policy.medium = lambda b, p: dict(surface=5., flow=(4., 0., 0.))
+        body.configure(water_drag=10., buoyancy=20., debug_draw=True, air_drag=1.)
+        self.tick()
+        self.assertGreater(body.phys.velocity[0], 0.)
+        self.assertGreater(body.phys.velocity[1], 0.)
+        self.assertEqual(12, lines.count('box'))
+        self.assertEqual(3, lines.count('center'))
+        body.reset('water_drag', 'buoyancy', 'debug_draw', 'air_drag')
+        self.tick()
+        self.assertEqual(15, len(lines))
+
+    def test_soft_body_floor_pin_pause_and_tear(self):
+        self.scene.solid.add((0, 0, 0))
+        points = [(.3, 1.2, .5), (.6, 1.2, .5)]
+        mesh = self.world.add_soft(px.SoftBody(points, [(0, 1)], [0]), 0)
+        mesh.impulse(1, (0., -2., 0.))
+        for i in range(18):
+            self.tick()
+        self.assertEqual(points[0], mesh.points[0])
+        self.assertGreaterEqual(mesh.points[1][1], 1.019)
+        mesh.enabled = False
+        frozen = list(mesh.points)
+        self.tick()
+        self.assertEqual(frozen, mesh.points)
+        self.assertTrue(self.world.remove_soft(mesh))
+        mesh = px.SoftBody(points, [(0, 1)], [0], tear=1.1)
+        mesh.impulse(1, (10., 0., 0.))
+        mesh.step(.04)
+        self.assertEqual([(0, 1)], mesh.broken)
+        self.assertFalse(mesh.edges)
+
+    def test_fracture_once_and_part_velocities(self):
+        hits = []
+        self.scene.solid.add((0, 2, 0))
+        body = self.create()
+        self.world.policy.fracture = lambda *args: hits.append(args)
+        body.configure(break_impulse=2.)
+        for i in range(2):
+            body.phys.velocity = (0., -6., 0.)
+            self.tick()
+        self.assertEqual(1, len(hits))
+        body.phys.spin = (0., 0., 1.)
+        shape = px.Box((1, 1, 1), [((x, .5, 0.), (.25, .5, .5)) for x in (-.25,.25)])
+        parts = list(px.fragments(body, body.phys.pos, shape))
+        self.assertAlmostEqual(sum(row[3] for row in parts), body.phys.mass)
+        self.assertAlmostEqual(parts[1][4][1]-parts[0][4][1], .5)
+
+    def test_explicit_inertia_and_com(self):
+        shape = px.Box((1., 1., 1.), center=(0., .25, 0.), inertia=(1., 1., 2.))
+        self.world.define('custom', shape)
+        phys = self.scene.actors['new'] = Actor((0., 4., 0.))
+        obj = self.world.attach('new', 0, 'custom')
+        obj.apply_impulse((phys.mass, 0., 0.), (0., 5.25, 0.))
+        self.assertAlmostEqual(phys.spin[2], -.5)
+
+    def test_joint_parameter_failure_rolls_back(self):
+        class Backend(object):
+            removed = []
+            def CreateRevoluteJoint(self, *args):
+                return 0
+            def SetRevoluteJointDrive(self, *args):
+                return False
+            def DestroyJoint(self, key):
+                self.removed.append(key)
+        a, b = self.create(), self.create('second')
+        backend = self.scene.actors[0] = Backend()
+        self.assertRaises(RuntimeError, self.world.connect, a, b, (0.,0.,0.), px.HINGE, motor=(2.,1.))
+        self.assertEqual([0], backend.removed)
+        self.assertFalse(self.world.joints)
+        self.assertRaises(ValueError, self.world.connect, a, b, (0.,0.,0.), px.BALL, motor=(2.,1.))
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

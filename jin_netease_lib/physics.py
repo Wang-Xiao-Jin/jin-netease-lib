@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """Public physics API. No automatic event subscriptions."""
-from jin_netease_lib.model import Shape, Policy
+from jin_netease_lib.model import Shape, Policy, vector, SoftBody
+from jin_netease_lib import space
 from jin_netease_lib.runtime import Physics
 from jin_netease_lib.settings import (
     DEFAULTS, Scope, IGNORE, SENSOR, A_ONLY, B_ONLY, BOTH,
     BEGIN, STAY, END, ATTACK, USE, PICK, PLACE)
 from jin_netease_lib.picking import ray_parts
 from jin_netease_lib.placement import fit_face, blocking_block, on_face
-from jin_netease_lib.sweep import cast
+from jin_netease_lib.sweep import cast, Terrain
 
 NEW, ADOPT = 'new', 'adopt'
 Box = Shape
@@ -15,6 +16,63 @@ Box = Shape
 
 
 FIXED, ROPE = 'fixed', 'rope'
+HINGE, SLIDER, BALL, SPRING = 'hinge', 'slider', 'ball', 'spring'
+
+
+def _pair(value):
+    a, b = value
+    return vector((a, b, 0.))[:2]
+
+
+def _make(backend, parent, actor, hit, mode, slack, axis=(1., 0., 0.), limits=None,
+          motor=None, spring=None, breaking=None, anchor=None):
+    anchor = vector(anchor) if anchor is not None else hit
+    args = (parent or '', actor, anchor, hit)
+    axis = vector(axis)
+    if not space.dot(axis, axis):
+        raise ValueError('Zero axis')
+    options = []
+    if limits is not None:
+        low, high = _pair(limits)
+        if mode not in (HINGE, SLIDER) or low >= high:
+            raise ValueError('Invalid limits')
+        options.append(('SetRevoluteJointLimit' if mode == HINGE else 'SetPrismaticJointLimit', (low, high)))
+    if motor is not None:
+        speed, maximum = _pair(motor)
+        if mode != HINGE or maximum < 0:
+            raise ValueError('Expected hinge motor and positive torque limit')
+        options.append(('SetRevoluteJointDrive', (speed, maximum)))
+    if mode == SPRING:
+        stiffness, damping = _pair(spring or (40., 4.))
+        if min(stiffness, damping) < 0 or not 0 <= slack < float('inf'):
+            raise ValueError('Invalid spring')
+        options.append(('SetDistanceJointParams', (slack, slack, stiffness, damping, 14)))
+    elif spring is not None:
+        raise ValueError('Spring parameters require a spring joint')
+    if breaking is not None:
+        thresholds = _pair(breaking)
+        if any(t < 0 and t != -1 for t in thresholds):
+            raise ValueError('Invalid break threshold')
+        options.append(('SetJointBreakForce', thresholds))
+    if mode in (FIXED, ROPE):
+        key = create_joint(backend, parent, actor, anchor, hit, mode, slack)
+    elif mode in (HINGE, SLIDER):
+        create = backend.CreateRevoluteJoint if mode == HINGE else backend.CreatePrismaticJoint
+        key = create(*(args + (axis,)))
+    elif mode in (BALL, SPRING):
+        key = (backend.CreateSphericalJoint if mode == BALL else backend.CreateDistanceJoint)(*args)
+    else:
+        raise ValueError('Unknown joint')
+    if key is None:
+        return None
+    try:
+        for name, values in options:
+            if not getattr(backend, name)(key, *values):
+                raise RuntimeError(name + ' failed')
+    except Exception:
+        backend.DestroyJoint(key)
+        raise
+    return key
 
 
 def create_joint(joints, parent, actor, anchor, point, mode=FIXED, slack=0.):
@@ -30,10 +88,46 @@ def create_joint(joints, parent, actor, anchor, point, mode=FIXED, slack=0.):
     return key
 
 
+class DebugLines(object):
+    """Pass a line(start, end, tag) client renderer or a snapshot collector."""
+    def __init__(self, line):
+        self.line = line
+
+    def __call__(self, body, boxes, pivot, contacts):
+        if pivot is not None:
+            for axis in ((.07,0.,0.), (0.,.07,0.), (0.,0.,.07)):
+                self.line(space.subtract(pivot, axis), space.add(pivot, axis), 'center')
+        for box in boxes:
+            arms = [space.scale(a, h) for a, h in zip(box.axes, box.half)]
+            for k in range(3):
+                for sign in (-1., 1.):
+                    edge = space.add(box.center, space.scale(arms[k-1], sign))
+                    for side in (-1., 1.):
+                        p = space.add(edge, space.scale(arms[k-2], side))
+                        self.line(space.subtract(p, arms[k]), space.add(p, arms[k]), 'box')
+        for point, normal, strength in contacts:
+            self.line(point, space.add(point, space.scale(normal, .25)), 'normal')
+            for axis in ((.03,0.,0.), (0.,.03,0.), (0.,0.,.03)):
+                self.line(space.subtract(point, axis), space.add(point, axis), 'contact')
+
+
+def fragments(body, foot, shape):
+    """Yield part center, half extent, orientation, mass, velocity, spin."""
+    q = body.phys.GetQuaternion()
+    v, w = body.phys.GetLinearVelocity(), body.phys.GetAngularVelocity()
+    weights = [h[0]*h[1]*h[2] for c, h in shape.parts]
+    unit = body.phys.GetMass() / sum(weights)
+    for weight, (local, half) in zip(weights, shape.parts):
+        arm = space.rotate(space.subtract(local, shape.center), q)
+        pos = space.add(foot, space.rotate(local, q))
+        yield pos, half, q, unit*weight, space.add(v, space.cross(w, arm)), w
+
+
 class Joint(object):
     def __init__(self, world, body, parent, hit, block, normal, mode, slack):
         self.world, self.body, self.parent = world, body, parent
-        self.hit, self.block, self.normal = tuple(hit), block, normal
+        self.hit, self.block, self.normal = vector(hit), block, normal
+        self.params, self.broken = {}, False
         self.mode, self.slack, self.key = mode, slack, None
         self.backend = world.factory.CreatePhysx(world.level)
 
@@ -41,7 +135,7 @@ class Joint(object):
         if self.parent is not None:
             return self.world.props.get(self.parent.actor) is self.parent
         bounds = self.world.blocks.GetBlockCollision(self.block, self.body.dimension)
-        return None if not bounds else on_face(self.hit, self.normal, bounds)
+        return None if not bounds else on_face(self.params.get('anchor', self.hit), self.normal, bounds)
 
     def configure(self, enabled):
         if type(enabled) is not bool or self not in self.world.joints:
@@ -55,7 +149,7 @@ class Joint(object):
             if not body.activate(self.world) or (parent and not parent.activate(self.world)):
                 raise RuntimeError('Cannot wake attached body')
             actor = parent.actor if parent else None
-            key = create_joint(self.backend, actor, body.actor, self.hit, self.hit, self.mode, self.slack)
+            key = _make(self.backend, actor, body.actor, self.hit, self.mode, self.slack, **self.params)
             if key is None:
                 raise RuntimeError('Joint creation failed')
             self.key = key
@@ -148,10 +242,13 @@ class World(Physics):
     def get_statistics(self):
         return dict(self.policy.settings.stats)
 
-    def _attach(self, body, parent, hit, block, normal, mode, slack):
+    def _attach(self, body, parent, hit, block, normal, mode, slack, **params):
+        if any(self.props.get(b.actor) is not b for b in (body, parent) if b is not None):
+            raise ValueError('Foreign joint endpoint')
         if body is parent or (parent and parent.dimension != body.dimension):
             raise ValueError('Invalid joint endpoints')
         joint = Joint(self, body, parent, hit, block, normal, mode, slack)
+        joint.params.update(params)
         self.joints.add(joint)
         try:
             return joint.configure(True)
@@ -159,11 +256,11 @@ class World(Physics):
             self.joints.discard(joint)
             raise
 
-    def attach_to_block(self, body, block, hit, normal, mode=FIXED, slack=0.):
-        return self._attach(body, None, hit, tuple(block), tuple(normal), mode, slack)
+    def attach_to_block(self, body, block, hit, normal, mode=FIXED, slack=0., **params):
+        return self._attach(body, None, hit, tuple(block), tuple(normal), mode, slack, **params)
 
-    def connect(self, body, parent, hit, mode=FIXED, slack=0.):
-        return self._attach(body, parent, hit, None, None, mode, slack)
+    def connect(self, body, parent, hit, mode=FIXED, slack=0., **params):
+        return self._attach(body, parent, hit, None, None, mode, slack, **params)
 
     def detach_joint(self, joint):
         if joint in self.joints:
@@ -176,11 +273,44 @@ class World(Physics):
                 self.detach_joint(joint)
         return Physics.removed(self, actor)
 
+    def add_soft(self, mesh, dimension, terrain=True):
+        if not isinstance(mesh, SoftBody) or mesh in self.meshes:
+            raise ValueError('Expected unregistered mesh')
+        self.meshes[mesh] = dimension, terrain
+        return mesh
+
+    def remove_soft(self, mesh):
+        return self.meshes.pop(mesh, None) is not None
+
+    def _soft_step(self, args):
+        dim = args['dimensionId']
+        terrain = Terrain(self.blocks, dim)
+
+        def collide(p, radius):
+            half = (radius,) * 3
+            bounds = space.subtract(p, half), space.add(p, half)
+            for obstacle in terrain.candidates(bounds, (0., 0., 0.)):
+                delta = space.subtract(p, obstacle.center)
+                depth = [h + radius - abs(d) for h, d in zip(obstacle.half, delta)]
+                k = depth.index(min(depth))
+                if depth[k] > 0:
+                    point = list(p)
+                    point[k] += depth[k] if delta[k] >= 0 else -depth[k]
+                    p = tuple(point)
+            return p
+        for mesh, (dimension, solid) in self.meshes.items():
+            if dim == dimension and mesh.enabled:
+                mesh.step(args['deltaTime'], (0., -self.policy.gravity, 0.), collide if solid else None)
+
     def before(self, args):
         if args['deltaTime'] > 0:
+            if self.meshes:
+                self._soft_step(args)
             for joint in tuple(self.joints):
                 if joint.key is not None and joint.body.dimension == args['dimensionId']:
-                    if joint.supported() is False or not joint.backend.GetJointFrames(joint.key):
+                    if joint.params.get('breaking') is not None:
+                        joint.broken = bool(joint.backend.IsJointBroken(joint.key))
+                    if joint.broken or joint.supported() is False or not joint.backend.GetJointFrames(joint.key):
                         self.detach_joint(joint)
         Physics.before(self, args)
 
