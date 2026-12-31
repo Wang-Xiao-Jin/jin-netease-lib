@@ -16,6 +16,7 @@
 | `picking` | 将射线变换到局部空间，返回最近命中实体、交点和法线 |
 | [`held_particle`](docs/held-particle.md) | 将第一人称持物骨骼上的局部点投影到相机前，驱动单个原生粒子发射器 |
 | [`held_item`、`held_pose`](docs/held-item.md) | 2D 图标与 3D 附着物、双视角切换、手臂注册、握姿变换和定位器换算 |
+| [`mount_camera`](docs/mount-camera.md) | 骑乘相机偏移、跨垂直方向翻转、切视角与离座恢复 |
 | `placement` | 保留原命中面，在两个切向方向上尝试避让邻块，供客户端预览和服务端复核共用 |
 | `lighting` | 客户端光源、更新和到期回收、日照、波动、重叠限亮 |
 | `depth_light` | 深度范围光与体积光参数、后处理阶段管理、ShaderSDK 写入适配 |

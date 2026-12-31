@@ -28,7 +28,8 @@ class PackageTest(unittest.TestCase):
                     archive.extractall(dest)
                 module = (ns + "." if ns else "") + "jin_netease_lib"
                 code = ("from " + module + " import runtime, picking, placement, model, lighting, depth_light, held_particle; "
-                        "from " + module + " import held_item, held_pose; "
+                        "from " + module + " import held_item, held_pose, mount_camera; "
+                        "assert mount_camera.space is held_particle.space; "
                         "assert held_particle.space.__name__ == '" + module + ".space'; "
                         "assert lighting.DepthLights is depth_light.DepthLights")
                 subprocess.check_call([sys.executable, "-E", "-B", "-c", code], cwd=tmp)
