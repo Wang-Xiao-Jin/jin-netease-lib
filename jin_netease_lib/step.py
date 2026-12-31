@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from math import sqrt
+from jin_netease_lib.settings import A_ONLY
 
 from jin_netease_lib import geometry as placement, space
 from jin_netease_lib.contacts import Neighbors
@@ -25,6 +26,7 @@ def slide(velocity, normal, pressure, friction, separating=()):
 class Frame(object):
     def __init__(self, world, dimension, step, policy, rest=None):
         self.policy = policy
+        self.dimension = dimension
         self.settings = policy.settings
         if step > 0:
             self.settings.flush()
@@ -71,9 +73,10 @@ class Frame(object):
         if self.step <= 0:
             return
         actor, phys = body.actor, body.phys
+        changed = body.options_epoch >= 0 and body.options_epoch != self.settings.epoch
         options = self.settings.resolve(body)
         disabled = not options['gravity_enabled']
-        if disabled != body.gravity_disabled or (body.parked and not options['sleep']):
+        if disabled != body.gravity_disabled or (body.parked and (changed or not options['sleep'])):
             if not body.activate(self.world):
                 return
             if disabled != body.gravity_disabled:
@@ -175,7 +178,10 @@ class Frame(object):
             bearing = True
             if closing * fraction > 0:
                 self.impacts.setdefault(body, []).append((placement.UP, speed[1]))
-        hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
+        if self.settings.rule(body, 'block', A_ONLY)[0] != A_ONLY:
+            hits, turn = (), 1.
+        else:
+            hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
                                            space.scale(spin, self.step), flight=propelled)
         if hits and propelled:
             self.policy.terrain_hit(self.world, body)
@@ -252,6 +258,10 @@ class Frame(object):
         return space.add(velocity, (0, lift / self.step, 0)), spin
 
     def finish(self):
+        self._finish_impacts()
+        self.settings.deliver(self.dimension, self.neighbors.events)
+
+    def _finish_impacts(self):
         for body, hits in self.impacts.items():
             if self.world.props.get(body.actor) is not body:
                 continue

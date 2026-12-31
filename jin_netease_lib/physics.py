@@ -2,9 +2,11 @@
 """Public physics API. No automatic event subscriptions."""
 from jin_netease_lib.model import Shape, Policy
 from jin_netease_lib.runtime import Physics
-from jin_netease_lib.settings import DEFAULTS, Scope
+from jin_netease_lib.settings import (
+    DEFAULTS, Scope, IGNORE, SENSOR, A_ONLY, B_ONLY, BOTH,
+    BEGIN, STAY, END, ATTACK, USE, PICK, PLACE)
 from jin_netease_lib.picking import ray_parts
-from jin_netease_lib.placement import fit_face
+from jin_netease_lib.placement import fit_face, blocking_block
 from jin_netease_lib.sweep import cast
 
 NEW, ADOPT = 'new', 'adopt'
@@ -45,6 +47,33 @@ class World(Physics):
         if name not in self.policy.shapes:
             raise KeyError(name)
         return Scope(self.policy.settings, 'kind', name)
+
+    def pair(self, a, b, response, events=0):
+        self.policy.settings.pair(a, b, response, events)
+
+    def on_contact(self, listener):
+        if listener is not None and not callable(listener):
+            raise TypeError("Expected a callback or None")
+        self.policy.settings.listener = listener
+
+    def raycast(self, ray, dimension, mask=ATTACK | USE | PICK | PLACE):
+        def candidates():
+            for body in self.props.values():
+                if body.dimension != dimension or not (self.policy.settings.resolve(body)['query_mask'] & mask):
+                    continue
+                foot = self.pos(body.actor)
+                rotation = self.policy.rotation(body)
+                if foot and rotation:
+                    yield body.actor, foot, rotation, self.policy.shapes[body.kind].parts
+        return ray_parts(ray, candidates())
+
+    def fit_face(self, body, block, point, normal, pose, make_pose, accept):
+        config = self.policy.settings.resolve(body)
+        if not config['placement_adjust']:
+            if blocking_block(pose, self, body.dimension, {}) or not accept(pose):
+                return None
+            return pose
+        return fit_face(self, body.dimension, block, point, normal, pose, make_pose, accept)
 
     def capabilities(self):
         return DEFAULTS.copy()

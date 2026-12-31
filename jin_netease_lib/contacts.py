@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from itertools import product
+from jin_netease_lib.settings import IGNORE, SENSOR, A_ONLY, B_ONLY, BOTH
 
 from jin_netease_lib import geometry as placement, space
 from jin_netease_lib.sweep import ZERO, axis_box, cast
@@ -46,6 +47,9 @@ def correction(hit, velocity, speed, step):
 class Neighbors(object):
     def __init__(self, world, dimension, step, policy):
         self.policy = policy
+        self.settings = policy.settings
+        self.events = {}
+        self.types = {}
         self.passive = policy.ignored.union(PASSIVE)
         self.world = world
         self.dimension = dimension
@@ -78,9 +82,14 @@ class Neighbors(object):
             actors.update(self.cell_actors(key))
         return sorted(actors)
 
+    def type_of(self, actor):
+        if actor not in self.types:
+            self.types[actor] = self.world.factory.CreateEngineType(actor).GetEngineTypeStr()
+        return self.types[actor]
+
     def entity(self, actor):
         if actor not in self.ordinary:
-            if self.world.factory.CreateEngineType(actor).GetEngineTypeStr() in self.passive:
+            if self.type_of(actor) in self.passive:
                 self.ordinary[actor] = None, ZERO
             else:
                 self.ordinary[actor] = external(self.world.factory, actor, self.step)
@@ -102,6 +111,10 @@ class Neighbors(object):
         for actor in self.actors(box, space.scale(velocity, self.step)):
             if actor in self.world.props or actor in (ignored, body.actor, self.policy.ignore_actor(body)):
                 continue
+            layer = 'player' if self.type_of(actor) == 'minecraft:player' else 'mob'
+            mode, events = self.settings.rule(body, layer, A_ONLY)
+            if mode == IGNORE or (mode == SENSOR and not events):
+                continue
             other, speed = self.entity(actor)
             if not other:
                 continue
@@ -111,7 +124,10 @@ class Neighbors(object):
                 continue
             hit = first_hit(boxes, (other,), relative, SKIN)
             if hit:
-                yield hit, speed, actor
+                if events:
+                    self.events[body.actor, actor] = body.actor, actor, events
+                if mode == A_ONLY:
+                    yield hit, speed, actor
 
     def approaching(self, body, box):
         return any(space.dot(hit[1], speed) > 0.01 for hit, speed, actor in
@@ -136,24 +152,34 @@ class Neighbors(object):
             pair = frozenset((body.actor, actor))
             if pair in self.pairs:
                 continue
-            others, speed = self.prop(actor)
             other = self.world.props[actor]
+            mode, events = self.settings.rule(body, self.settings.layer(other), BOTH)
+            if mode in (IGNORE, B_ONLY) or (mode == SENSOR and not events):
+                continue
+            others, speed = self.prop(actor)
             fixed = self.policy.fixed(other)
             base = ZERO if fixed or other.parked else self.grounded.get(actor)
+            if mode == A_ONLY:
+                fixed = True
+                base = speed if base is None else base
             if base is not None:
                 speed = base
             relative = space.scale(space.subtract(velocity, speed), self.step)
             hit = first_hit(boxes, others, relative)
             if not hit:
                 continue
+            if events:
+                self.events[pair] = body.actor, actor, events
+            if mode == SENSOR:
+                continue
             # The upper body resolves a bearing contact after the lower one's
             # ground constraint. Do not consume this pair from underneath.
-            if hit[1][1] < -0.999 and velocity[1] <= 0 and not (self.policy.active(body) or self.policy.active(other)):
+            if mode == BOTH and hit[1][1] < -0.999 and velocity[1] <= 0 and not (self.policy.active(body) or self.policy.active(other)):
                 continue
             self.pairs.add(pair)
             if self.policy.active(body):
                 self.policy.impact(self.world, body, actor)
-            if self.policy.active(other):
+            if mode == BOTH and self.policy.active(other):
                 self.policy.impact(self.world, other, body.actor)
             amount = correction(hit, velocity, speed, self.step)
             if not amount:

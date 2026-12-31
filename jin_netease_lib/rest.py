@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Use selectable sensors for resting props, with support and approach checks."""
 from itertools import product
+from jin_netease_lib.settings import BOTH, A_ONLY
 
 from jin_netease_lib import geometry as placement, space
 from jin_netease_lib.sweep import bounds
@@ -54,6 +55,8 @@ class Resting(object):
         if max(abs(axis[1]) for axis in axes) < 0.99998:
             return False
         if not sleeping and step - last[0] < 2:
+            return False
+        if base is None and self.policy.settings.rule(body, 'block', A_ONLY)[0] != A_ONLY:
             return False
         if base is not None:
             if not base.parked:
@@ -134,6 +137,10 @@ class Resting(object):
             for other in tuple(self.buckets.get((dimension, cell), ())):
                 if other is exclude or other is support:
                     continue
+                if exclude is not None and self.policy.settings.rules:
+                    cfg = self.policy.settings
+                    if cfg.rule(other, cfg.layer(exclude), BOTH)[0] not in (BOTH, A_ONLY):
+                        continue
                 low, high = other.envelope
                 if all(a <= d and b >= c for a, b, c, d in zip(lower, upper, low, high)):
                     other.activate(self.world)
