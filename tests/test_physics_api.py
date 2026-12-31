@@ -134,3 +134,12 @@ class ApiTest(unittest.TestCase):
         shape = px.Box((1., 1., 1.))
         self.assertEqual(shape.center, (0., .5, 0.))
         self.assertAlmostEqual(shape.inertia[1], 1. / 6)
+
+    def test_swept_center_collision_has_no_gravity_bias(self):
+        a = self.create('a')
+        b = self.create('b', (1.175, 3., .5))
+        a.phys.velocity = (4., -1., 0.)
+        b.phys.velocity = (0., -1., 0.)
+        self.tick()
+        self.assertEqual(a.phys.spin, (0., 0., 0.))
+        self.assertTrue(hasattr(b.phys, 'force'))

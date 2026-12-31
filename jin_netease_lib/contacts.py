@@ -253,6 +253,11 @@ class Neighbors(object):
             others, speed = self.prop(actor)
             fixed = self.policy.fixed(other)
             base = ZERO if fixed or other.parked else self.grounded.get(actor)
+            # Compare both actors at the same time. A's forecast already
+            # contains gravity; omitting it on B invents a tangential offset.
+            if (base is None and not self.policy.link(self.world, other)
+                    and self.settings.resolve(other)['gravity_enabled']):
+                speed = space.add(speed, (0., -self.policy.gravity * self.step, 0.))
             if mode == A_ONLY:
                 fixed = True
                 base = speed if base is None else base
