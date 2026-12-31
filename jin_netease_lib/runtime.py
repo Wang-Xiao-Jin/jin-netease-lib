@@ -82,7 +82,7 @@ class Body(object):
         world.policy.awake(world, self)
         return True
 
-    def impulse(self, world, velocity_change, point=None):
+    def impulse(self, world, velocity_change, point=None, contact=False):
         if not self.activate(world):
             return False
         mass = self.phys.GetMass()
@@ -90,7 +90,7 @@ class Body(object):
             return False
         force = space.scale(velocity_change, mass)
         before = self.phys.GetLinearVelocity()
-        if point is None or not self.options['external_torque']:
+        if point is None or (not contact and not self.options['external_torque']):
             applied = self.phys.AddForce(force, world.enums.PxForceMode.eIMPULSE)
         else:
             applied = self.phys.AddForceAtPos(force, world.enums.PxForceMode.eIMPULSE, tuple(point))

@@ -23,6 +23,14 @@ class Shape(object):
         self.parts = tuple((vector(center), vector(half, True)) for center, half in parts)
         if not self.parts:
             raise ValueError("Empty compound shape")
+        # Unit-mass diagonal with parallel-axis contributions of each part.
+        weights = [h[0] * h[1] * h[2] for c, h in self.parts]
+        total = sum(weights)
+        self.center = tuple(sum(w * c[k] for w, (c, h) in zip(weights, self.parts)) / total
+                            for k in range(3))
+        self.inertia = tuple(sum(w * sum(h[j] ** 2 / 3. + (c[j] - self.center[j]) ** 2
+                                       for j in range(3) if j != k)
+                                 for w, (c, h) in zip(weights, self.parts)) / total for k in range(3))
         self.material = vector(material)
         if min(self.material) < 0 or self.material[2] > 1:
             raise ValueError("Expected nonnegative friction and restitution in [0, 1]")

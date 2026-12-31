@@ -119,6 +119,7 @@ class Frame(object):
         box = boxes[0] if len(boxes) == 1 else placement.Box(
             pivot, self.policy.shapes[body.kind].half, boxes[0].axes)
         ignored = release.thrower if release and release.inside_thrower(self.world, body, box) else None
+        self.neighbors.spins[actor] = spin
         response = self.neighbors.push(body, box, forecast, host or ignored, boxes)
         moving, support = self.neighbors.transfer(body, box, boxes, response)
         base = support[1] if support else None
@@ -135,7 +136,9 @@ class Frame(object):
                 return
         else:
             body.rest_sample = None
-        corrected, angular = (moving, spin) if host else self.limit(body, boxes, pivot, moving, spin, support)
+        incoming_spin = self.neighbors.spins.pop(actor, spin)
+        corrected, angular = ((moving, incoming_spin) if host else
+                              self.limit(body, boxes, pivot, moving, incoming_spin, support))
         if any(options['lock_translation']):
             corrected = tuple(0. if flag else v for flag, v in zip(options['lock_translation'], corrected))
         if any(options['lock_rotation']):

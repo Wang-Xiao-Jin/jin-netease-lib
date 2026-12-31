@@ -44,9 +44,102 @@ def correction(hit, velocity, speed, step):
     return max(0.0, separation - relative * (1.0 - fraction))
 
 
+
+def _clip(points, center, axis, extent):
+    """Clip an incident face against one reference side plane."""
+    if not points:
+        return []
+    out = []
+    prev = points[-1]
+    before = space.dot(space.subtract(prev, center), axis) - extent
+    for point in points:
+        after = space.dot(space.subtract(point, center), axis) - extent
+        if (before <= 0) != (after <= 0):
+            out.append(space.add(prev, space.scale(space.subtract(point, prev), before / (before - after))))
+        if after <= 0:
+            out.append(point)
+        before, prev = after, point
+    return out
+
+
+def manifold(a, b, normal, offset=ZERO):
+    """World contacts in B's moving frame at the swept time of impact."""
+    a = placement.Box(space.add(a.center, offset), a.half, a.axes)
+    def face(box):
+        return max(range(3), key=lambda k: abs(space.dot(normal, box.axes[k])))
+    i, j = face(a), face(b)
+    if abs(space.dot(normal, a.axes[i])) > abs(space.dot(normal, b.axes[j])):
+        a, b, i, j = b, a, j, i
+        normal = space.scale(normal, -1)
+    if abs(space.dot(normal, b.axes[j])) > .99999:
+        depth = b.half[j]
+        axis = a.axes[i]
+        center = space.add(a.center, space.scale(axis, -a.half[i] if space.dot(axis, normal) > 0 else a.half[i]))
+        u, v = [space.scale(a.axes[k], a.half[k]) for k in range(3) if k != i]
+        poly = [space.add(center, space.add(space.scale(u, x), space.scale(v, y)))
+                for x, y in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+        for k in range(3):
+            if k != j:
+                for sign in (1., -1.):
+                    poly = _clip(poly, b.center, space.scale(b.axes[k], sign), b.half[k])
+        poly = _clip(poly, b.center, normal, depth + SKIN + 1e-6)
+        if poly:
+            if len(poly) > 4:
+                poly = [poly[k * len(poly) // 4] for k in range(4)]
+            return tuple(space.add(pt, space.scale(normal, .5 * (depth - space.dot(
+                space.subtract(pt, b.center), normal)))) for pt in poly)
+    # Edge contact. Alternate projections onto the two oriented boxes.
+    point = a.center
+    for _ in range(4):
+        point = placement.nearest_point(point, b.center, b.half, b.axes)
+        point = placement.nearest_point(point, a.center, a.half, a.axes)
+    return (point,)
+
+
+def spin_response(body, shape, axes, mass, arm, normal, opts):
+    if not opts['contact_torque'] or all(opts['lock_rotation']):
+        return ZERO, 0.
+    torque = space.cross(arm, normal)
+    if space.dot(torque, torque) < 1e-12:
+        return ZERO, 0.
+    get_tensor = getattr(body.phys, 'GetMassSpaceInertiaTensor', None)
+    tensor = get_tensor() if get_tensor else None
+    if not isinstance(tensor, (tuple, list)) or len(tensor) != 3 or min(tensor) <= 1e-9:
+        tensor = tuple(mass * x for x in shape.inertia)
+    delta = ZERO
+    for axis, value in zip(axes, tensor):
+        delta = space.add(delta, space.scale(axis, space.dot(torque, axis) / value))
+    if any(opts['lock_rotation']):
+        delta = tuple(0. if flag else v for flag, v in zip(opts['lock_rotation'], delta))
+    return delta, max(0., space.dot(torque, delta))
+
+
+def center_of(shape, first):
+    center = first.center
+    for axis, local, com in zip(first.axes, shape.parts[0][0], shape.center):
+        center = space.add(center, space.scale(axis, com - local))
+    return center
+
+
+def patch_center(boxes, others, travel, hit, multiple):
+    shift = space.scale(travel, hit[0])
+    parts = []
+    for a in boxes:
+        for b in others:
+            candidate = hit if len(boxes) == len(others) == 1 else cast(a, b, travel, SKIN)
+            if candidate and abs(candidate[0] - hit[0]) < 1e-5 and space.dot(candidate[1], hit[1]) > .9999:
+                parts.extend(manifold(a, b, hit[1], shift))
+    if parts and not multiple:
+        return min(parts, key=lambda p: space.distance_sq(p, boxes[0].center))
+    if not parts:
+        return placement.nearest_point(boxes[0].center, others[0].center, others[0].half, others[0].axes)
+    return tuple(sum(values) / float(len(parts)) for values in zip(*parts))
+
+
 class Neighbors(object):
     def __init__(self, world, dimension, step, policy):
         self.policy = policy
+        self.spins = {}
         self.settings = policy.settings
         self.events = {}
         self.types = {}
@@ -138,7 +231,8 @@ class Neighbors(object):
                                         key=lambda contact: contact[0][0]):
             amount = correction(hit, velocity, speed, self.step)
             if amount:
-                velocity = space.add(velocity, space.scale(hit[1], amount))
+                other, _ = self.entity(actor)
+                velocity = self.respond(body, parts or (box,), velocity, None, (other,), speed, hit, amount, True)
             if self.policy.active(body):
                 self.policy.impact(self.world, body, actor)
         return velocity
@@ -200,22 +294,48 @@ class Neighbors(object):
                 if support is None or hit[0] < support[0][0]:
                     support = hit, other, base
                 continue
-            if fixed:
-                velocity = space.add(velocity, space.scale(hit[1], amount))
-                continue
-            mass, other_mass = body.phys.GetMass(), other.phys.GetMass()
-            if not mass or not other_mass or min(mass, other_mass) <= 0:
-                continue
-            delta = space.scale(hit[1], amount / (mass + other_mass))
-            point = None
-            if other.parked and abs(hit[1][1]) < 0.5:
-                # Hitting the end of a resting body must also give it a moment
-                # about its centre. Use the actual parts, including hollow walls.
-                source = space.add(box.center, space.scale(relative, hit[0]))
-                points = (placement.nearest_point(source, part.center, part.half, part.axes)
-                          for part in others)
-                point = min(points, key=lambda value: space.distance_sq(source, value))
-            if other.impulse(self.world, space.scale(delta, -mass), point):
-                velocity = space.add(velocity, space.scale(delta, other_mass))
-                self.props.pop(actor, None)
+            velocity = self.respond(body, boxes, velocity, other, others, speed, hit, amount, fixed)
         return velocity, support
+
+    def respond(self, body, boxes, velocity, other, others, speed, hit, amount, fixed):
+        n = hit[1]
+        ma = body.phys.GetMass()
+        mb = None if fixed else other.phys.GetMass()
+        if not ma or ma <= 0 or (not fixed and (not mb or mb <= 0)):
+            return velocity
+        cfg = self.settings.resolve(body)
+        cfg2 = None if fixed else self.settings.resolve(other)
+        inverse = 1. / ma + (0. if fixed else 1. / mb)
+        delta, arm, target = ZERO, ZERO, None
+        active = cfg['contact_torque'] or (cfg2 and cfg2['contact_torque'])
+        if active:
+            shape = self.policy.shapes[body.kind]
+            travel = space.scale(space.subtract(velocity, speed), self.step)
+            point = patch_center(boxes, others, travel, hit, cfg['manifold'])
+            pivot = space.add(center_of(shape, boxes[0]), space.scale(travel, hit[0]))
+            arm = space.subtract(point, pivot)
+            delta, resistance = spin_response(body, shape, boxes[0].axes, ma, arm, n, cfg)
+            inverse += resistance
+            spin = self.spins.get(body.actor, ZERO)
+            angular = space.dot(space.cross(spin, arm), n)
+            if not fixed and cfg2['contact_torque']:
+                shape2 = self.policy.shapes[other.kind]
+                arm2 = space.subtract(point, center_of(shape2, others[0]))
+                change, resistance = spin_response(other, shape2, others[0].axes, mb, arm2, n, cfg2)
+                inverse += resistance
+                if resistance > 1e-10:
+                    target = point
+                    angular -= space.dot(space.cross(other.phys.GetAngularVelocity() or ZERO, arm2), n)
+            # A separating point should not receive a second bounce.
+            if hit[2] <= placement.EPSILON:
+                amount = max(0., amount - angular * (1. - hit[0]))
+        if amount <= 1e-8:
+            return velocity
+        impulse = amount / inverse
+        if not fixed:
+            if not other.impulse(self.world, space.scale(n, -impulse / mb), target, contact=True):
+                return velocity
+            self.props.pop(other.actor, None)
+        if delta != ZERO:
+            self.spins[body.actor] = space.add(self.spins.get(body.actor, ZERO), space.scale(delta, impulse))
+        return space.add(velocity, space.scale(n, impulse / ma))

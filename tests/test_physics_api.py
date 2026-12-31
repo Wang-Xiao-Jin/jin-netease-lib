@@ -79,3 +79,58 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(events, [px.BEGIN, px.STAY, px.END])
         self.assertEqual(a.phys.velocity[0], 2.)
         self.assertFalse(hasattr(b.phys, 'force'))
+
+    def test_center_and_mirrored_offset_impacts(self):
+        from jin_netease_lib import space
+        out = []
+        for dy in (0., .36, -.36):
+            self.setUp()
+            first = self.create('a', (.5, 3. + dy, .5))
+            second = self.create('b', (1., 3., .5))
+            def install(body):
+                actor = body.phys
+                def push(force, mode, point=None):
+                    dv = space.scale(force, 1. / actor.mass)
+                    actor.velocity = space.add(actor.velocity, dv)
+                    if point:
+                        arm = space.subtract(point, space.add(actor.pos, (0., .5, 0.)))
+                        actor.point = point
+                        actor.spin = tuple(v / inertia for v, inertia in
+                                           zip(space.cross(arm, dv), self.world.policy.shapes['crate'].inertia))
+                    return True
+                actor.AddForceAtPos = actor.AddForce = push
+            install(first)
+            install(second)
+            first.phys.velocity = (4., 0., 0.)
+            self.tick()
+            out.append(first.phys.spin[2])
+            self.assertAlmostEqual(first.phys.velocity[0] + second.phys.velocity[0], 4.)
+            if dy:
+                recipient = first if hasattr(first.phys, 'point') else second
+                self.assertAlmostEqual(recipient.phys.point[1], 3.5 + dy * .5)
+            else:
+                self.assertFalse(hasattr(second.phys, 'point'))
+        self.assertEqual(out[0], 0.)
+        self.assertLess(out[1], 0.)
+        self.assertAlmostEqual(out[1], -out[2])
+
+    def test_contact_torque_can_be_disabled(self):
+        a = self.create('a', (.5, 3.35, .5))
+        b = self.create('b', (1., 3., .5))
+        self.world.configure(contact_torque=False)
+        a.phys.velocity = (4., 0., 0.)
+        self.tick()
+        self.assertEqual(a.phys.spin, (0., 0., 0.))
+        self.assertEqual(b.phys.velocity[0], 2.)
+        self.assertEqual(a.phys.force[0] / a.phys.mass, -2.)
+
+    def test_face_clipping_and_mass_distribution(self):
+        from jin_netease_lib.contacts import manifold
+        from jin_netease_lib.geometry import Box
+        a, b = Box((0., .3, 0.), (.5,)*3), Box((1., 0., 0.), (.5,)*3)
+        pts = manifold(a, b, (-1., 0., 0.))
+        self.assertEqual(len(pts), 4)
+        self.assertTrue(all(abs(p[0] - .5) < 1e-7 for p in pts))
+        shape = px.Box((1., 1., 1.))
+        self.assertEqual(shape.center, (0., .5, 0.))
+        self.assertAlmostEqual(shape.inertia[1], 1. / 6)
