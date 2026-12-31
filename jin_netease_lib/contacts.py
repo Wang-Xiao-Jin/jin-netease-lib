@@ -349,7 +349,16 @@ class Neighbors(object):
             foot = self.world.pos(actor)
             boxes = ()
             rotation = self.policy.rotation(prop) if foot else None
-            if rotation:
+            cached = getattr(prop, 'park_geometry', None) if prop.parked else None
+            # The engine may relocate an asleep actor. Revalidate the actual
+            # pose once per step, including rotations about a stationary foot.
+            if (cached and cached[0] is self.policy.shapes[prop.kind] and
+                    cached[1] == foot and cached[2] == rotation and
+                    self.settings.resolve(prop)['contact_cache']):
+                boxes = cached[3]
+                self.poses[actor] = foot, rotation, boxes
+                self.envelopes[actor] = prop.envelope
+            elif rotation:
                 boxes = self.colliders(prop, foot, rotation)
             self.props[actor] = boxes, prop.phys.GetLinearVelocity() or ZERO
         return self.props[actor]

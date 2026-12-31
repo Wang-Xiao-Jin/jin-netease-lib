@@ -556,6 +556,36 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(len(sample(.068)),4)
         self.assertEqual(len(sample(.3)),0)
 
+    def test_parked_cache_validates_pose_shape_and_runtime_switch(self):
+        from jin_netease_lib.contacts import Neighbors
+        b = self.create()
+        self.scene.solid.add((0,2,0))
+        self.world.rest.park(b,b.phys.pos,b.phys.rotation)
+        def sample():
+            n = Neighbors(self.world,0,.05,self.world.policy)
+            return n.prop(b.actor)[0]
+        first = sample()
+        self.assertIs(first, sample())
+        b.phys.pos = (.51,3.,.5)
+        self.assertNotEqual(first[0].center,sample()[0].center)
+        b.phys.pos = (.5,3.,.5)
+        b.phys.rotation = (0.,0.,1.,0.)
+        self.assertNotEqual(first[0].center,sample()[0].center)
+        b.phys.rotation = (0.,0.,0.,1.)
+        old = self.world.policy.shapes['crate']
+        self.world.policy.shapes['crate'] = px.Box((.8,1.,.5))
+        self.assertNotEqual(first[0].half,sample()[0].half)
+        self.world.policy.shapes['crate'] = old
+        b.configure(contact_cache=False)
+        self.world.policy.settings.flush()
+        self.assertIsNot(first,sample())
+        b.reset('contact_cache')
+        self.world.policy.settings.flush()
+        self.assertIs(first,sample())
+        b.activate(self.world)
+        self.assertIsNone(b.park_geometry)
+        self.assertIsNot(first,sample())
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

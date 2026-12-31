@@ -85,7 +85,8 @@ class Resting(object):
         gravity = self.world.enums.PxActorFlag.eDISABLE_GRAVITY
         if not body.phys.SetActorFlag(gravity, True):
             return
-        boxes = [placement.Box(*box) for box in self.policy.shapes[body.kind].boxes(foot, rotation)]
+        shape = self.policy.shapes[body.kind]
+        boxes = shape.colliders(foot, rotation)
         low, high = body.envelope = bounds(boxes)
         body.rest_box = placement.Box(space.scale(space.add(low, high), .5),
                                       space.scale(space.subtract(high, low), .5))
@@ -101,6 +102,7 @@ class Resting(object):
         body.support_epoch = self.policy.settings.epoch
         options = self.policy.settings.resolve(body)
         body.patch_enabled = use_patch(options)
+        body.park_geometry = (shape, tuple(foot), tuple(rotation), boxes) if options['contact_cache'] else None
         body.origin = foot
         self.policy.parked(self.world, body, rotation)
         body.buckets = tuple((body.dimension, cell) for cell in cells(low, high))
@@ -118,6 +120,7 @@ class Resting(object):
             if not group:
                 del self.buckets[key]
         body.buckets = ()
+        body.park_geometry = None
         body.parked = False
         body.supporter = None
         body.supporters = ()
