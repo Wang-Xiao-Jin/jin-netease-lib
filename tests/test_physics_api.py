@@ -335,6 +335,58 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(svg.count('<path'), len(lines))
         self.assertIn('#ee4158', svg)
 
+    def test_swept_filter_covers_rotating_offset_parts_and_mirrored_translation(self):
+        from jin_netease_lib.contacts import turn_envelope, reachable
+        from jin_netease_lib import sweep, space, geometry
+        from random import Random
+        rnd = Random(834)
+        def vec():
+            return tuple(rnd.uniform(-3., 3.) for i in range(3))
+        for case in range(40):
+            pivot, travel, turn = vec(), vec(), vec()
+            boxes = tuple(geometry.Box(vec(), (.25, .5, .01)) for i in range(3))
+            envelope = turn_envelope(boxes, pivot, turn)
+            for t in (0., .1, .25, .47, .8, 1.):
+                for b in sweep.rotated(boxes, pivot, travel, turn, t):
+                    corner = b.center
+                    for axis, h in zip(b.axes, b.half):
+                        corner = space.add(corner, space.scale(axis, h))
+                    self.assertTrue(reachable(envelope, (corner,corner), travel))
+                    self.assertTrue(reachable((corner,corner), envelope, space.scale(travel, -1.)))
+        self.assertFalse(reachable(((0.,)*3,(1.,)*3), ((2.,)*3,(3.,)*3), (1., .9, 1.)))
+        self.assertTrue(reachable(((0.,)*3,(1.,)*3), ((2.,)*3,(3.,)*3), (1., 1., 1.)))
+
+    def test_filter_switch_preserves_pair_results_and_skips_distant_casts(self):
+        from jin_netease_lib.contacts import Neighbors
+        from jin_netease_lib.sweep import ZERO
+        a, b = self.create(), self.create('b', (1.6, 3., .5))
+        shape = self.world.policy.shapes['crate']
+        boxes = shape.colliders(a.phys.pos, a.phys.rotation)
+        for enabled in (True, False):
+            a.configure(swept_bounds=enabled)
+            self.world.policy.settings.flush()
+            self.world.policy.settings.resolve(a)
+            n = Neighbors(self.world, 0, .05, self.world.policy)
+            called = []
+            def hit(*args):
+                called.append(True)
+            n.contact = hit
+            n.transfer(a, boxes[0], boxes, ZERO)
+            self.assertEqual(int(not enabled), len(called))
+            n.transfer(a, boxes[0], boxes, (40.,0.,0.))
+            self.assertEqual(1 + int(not enabled), len(called))
+
+    def test_sleeping_cell_keeps_external_candidates_and_rechecks_next_frame(self):
+        from jin_netease_lib.contacts import Neighbors
+        self.create()
+        self.scene.actors['mob'] = Actor((.5,3.,.5))
+        first = Neighbors(self.world, 0, .05, self.world.policy)
+        key = (0,0,0)
+        self.assertEqual(('mob',), first.external_cell(key))
+        self.assertIn('box', first.cell_actors(key))
+        self.scene.actors['new'] = Actor((.5,3.,.5))
+        self.assertIn('new', Neighbors(self.world, 0, .05, self.world.policy).external_cell(key))
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

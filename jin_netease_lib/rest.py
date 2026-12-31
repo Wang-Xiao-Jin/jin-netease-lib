@@ -86,6 +86,8 @@ class Resting(object):
             return
         boxes = [placement.Box(*box) for box in self.policy.shapes[body.kind].boxes(foot, rotation)]
         low, high = body.envelope = bounds(boxes)
+        body.rest_box = placement.Box(space.scale(space.add(low, high), .5),
+                                      space.scale(space.subtract(high, low), .5))
         body.floor_cells = floor_cells(low, high)
         body.floor = self.support(body)
         if not body.phys.PutToSleep():

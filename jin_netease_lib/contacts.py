@@ -3,7 +3,7 @@ from itertools import product
 from jin_netease_lib.settings import IGNORE, SENSOR, A_ONLY, B_ONLY, BOTH
 
 from jin_netease_lib import geometry as placement, space
-from jin_netease_lib.sweep import ZERO, axis_box, cast, axes_for, rotated
+from jin_netease_lib.sweep import ZERO, axis_box, cast, axes_for, rotated, bounds
 
 SKIN = 0.015
 CELL_SIZE = 4
@@ -141,6 +141,32 @@ def patch_center(boxes, others, travel, hit, multiple):
     return tuple(sum(values) / float(len(parts)) for values in zip(*parts))
 
 
+def turn_envelope(boxes, pivot, turn):
+    """Bound all orientations between zero and turn without sampling."""
+    low, high = bounds(boxes)
+    if turn == ZERO:
+        return low, high
+    # The projection of every point's velocity on axis i is at most
+    # its distance to the pivot times the angular speed perpendicular to i.
+    radius = max(space.distance_sq(box.center, pivot)**.5 + space.dot(box.half, box.half)**.5
+                 for box in boxes)
+    x, y, z = turn
+    pad = (radius*(y*y+z*z)**.5, radius*(x*x+z*z)**.5, radius*(x*x+y*y)**.5)
+    return space.subtract(low, pad), space.add(high, pad)
+
+
+def reachable(moving, target, travel):
+    """Travel is relative translation. Touching remains a candidate."""
+    low, high = moving
+    other_low, other_high = target
+    for i in (0, 1, 2):
+        d = travel[i]
+        if (high[i] + (d if d > 0 else 0.) < other_low[i] - 1e-7 or
+                low[i] + (d if d < 0 else 0.) > other_high[i] + 1e-7):
+            return False
+    return True
+
+
 class Neighbors(object):
     def __init__(self, world, dimension, step, policy):
         self.policy = policy
@@ -153,6 +179,8 @@ class Neighbors(object):
         self.dimension = dimension
         self.step = step
         self.cells = {}
+        self.external_cells = {}
+        self.envelopes = {}
         self.ordinary = {}
         self.props = {}
         self.pairs = set()
@@ -181,17 +209,25 @@ class Neighbors(object):
             self.cells[key] = tuple(actors)
         return self.cells[key]
 
-    def actors(self, box, travel):
+    def external_cell(self, key):
+        if key not in self.external_cells:
+            props = self.world.props
+            self.external_cells[key] = tuple(a for a in self.cell_actors(key) if a not in props)
+        return self.external_cells[key]
+
+    def actors(self, box, travel, external_only=False):
+        cell = self.external_cell if external_only else self.cell_actors
         radius = space.dot(box.half, box.half) ** 0.5
         if radius + max(map(abs, travel)) <= 1.0:
-            return self.cell_actors(tuple(int(value // CELL_SIZE) for value in box.center))
+            x, y, z = box.center
+            return cell((int(x // CELL_SIZE), int(y // CELL_SIZE), int(z // CELL_SIZE)))
         start = tuple(int((pos - radius + min(0, delta)) // CELL_SIZE) for pos, delta in zip(box.center, travel))
         end = tuple(int((pos + radius + max(0, delta)) // CELL_SIZE) for pos, delta in zip(box.center, travel))
         if start == end:
-            return self.cell_actors(start)
+            return cell(start)
         actors = set()
         for key in product(*(range(low, high + 1) for low, high in zip(start, end))):
-            actors.update(self.cell_actors(key))
+            actors.update(cell(key))
         return sorted(actors)
 
     def type_of(self, actor):
@@ -219,7 +255,7 @@ class Neighbors(object):
         return self.props[actor]
 
     def incoming(self, body, box, boxes, velocity, ignored):
-        for actor in self.actors(box, space.scale(velocity, self.step)):
+        for actor in self.actors(box, space.scale(velocity, self.step), True):
             if actor in self.world.props or actor in (ignored, body.actor, self.policy.ignore_actor(body)):
                 continue
             layer = 'player' if self.type_of(actor) == 'minecraft:player' else 'mob'
@@ -241,8 +277,10 @@ class Neighbors(object):
                     yield hit, speed, actor
 
     def approaching(self, body, box):
-        return any(space.dot(hit[1], speed) > 0.01 for hit, speed, actor in
-                   self.incoming(body, box, (box,), ZERO, None))
+        for hit, speed, actor in self.incoming(body, box, (box,), ZERO, None):
+            if space.dot(hit[1], speed) > .01:
+                return True
+        return False
 
     def push(self, body, box, velocity, ignored, parts=None):
         for hit, speed, actor in sorted(self.incoming(body, box, parts or (box,), velocity, ignored),
@@ -305,6 +343,8 @@ class Neighbors(object):
         support = None
         ignored = self.policy.ignore_pair(self.world, body)
         actors = self.actors(box, space.scale(velocity, self.step))
+        moving = None
+        prune = body.options['swept_bounds']
         if self.fast and body.options['relative_ccd']:
             actors = sorted(self.fast.union(actors))
         for actor in actors:
@@ -331,6 +371,17 @@ class Neighbors(object):
             if base is not None:
                 speed = base
             relative = space.scale(space.subtract(velocity, speed), self.step)
+            if prune and others:
+                if moving is None:
+                    pivot = center_of(self.policy.shapes[body.kind], boxes[0])
+                    spin = self.spins.get(body.actor, ZERO)
+                    moving = turn_envelope(boxes, pivot, space.scale(spin, self.step))
+                # Each Frame owns its cache. A response can invalidate a
+                # velocity but cannot change the sampled pose mid-step.
+                if actor not in self.envelopes:
+                    self.envelopes[actor] = bounds(others)
+                if not reachable(moving, self.envelopes[actor], relative):
+                    continue
             hit = self.contact(body, other, boxes, others, relative)
             if not hit:
                 hit = self.angular_hit(body, boxes, others, relative)

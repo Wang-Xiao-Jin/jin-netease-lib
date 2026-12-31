@@ -189,10 +189,7 @@ class Frame(object):
             phys.WakeUp()
         release = throws.get(actor)
         if body.parked and not release and body.rest.sleeping(body):
-            lower, upper = body.envelope
-            center = space.scale(space.add(lower, upper), 0.5)
-            bounds = placement.Box(center, space.scale(space.subtract(upper, lower), 0.5))
-            if not self.neighbors.approaching(body, bounds) or not body.activate(self.world):
+            if not self.neighbors.approaching(body, body.rest_box) or not body.activate(self.world):
                 return
         launch = release and not release.launched
         pending = body.take_pending()
