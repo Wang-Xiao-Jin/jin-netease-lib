@@ -117,6 +117,10 @@ scene.set_pixel_grid(0)
 
 像素模式复用第三向量的散射通道，用 24 位整数存储模式、分辨率、散射与世界对齐偏移。世界模式的光源位置精度为 1/16 个光照像素，散射强度使用 6 位平方根编码。关闭像素模式时使用原始浮点参数。
 
+**RenderDragon 不要挂载上述 OpenGL 专用后处理资源。** 3.11 开发客户端实测：缺少对应编译材质时，即使不启用灯光也可能在加载阶段触发原生断言。运行时切换库后端不能替代资源包隔离。详见[实机与编译器对照](docs/renderdragon-verification.md)。
+
+启动渲染龙测试前，用 `python tools/dragon_light/check_pack.py pack_dir other_pack_dir --material my_lamp` 逐包检查。把参数换成实际挂载的资源包根目录；默认检查 `jin_depth_light`，自定义材质可重复传入 `--material`。工具只读检查阶段声明、渲染顺序和各个 Pass 的材质引用，发现冲突会以非零状态退出。通过检查不代表渲染龙材质已经编译或生效。
+
 `python tools/dragon_light/build.py --sdk 3.10` 或 `--sdk 3.11` 只生成渲染龙源码工程，**不包含可以直接运行的编译材质或游戏写入端**。宿主可用 `Lighting(api, dragon_writer=writer)` 注入写入端，`select_backend('RenderDragon', sdk_version='3.11')` 切换；写入端接收材质名元组和变动属性字典，全部成功时返回真。不提供写入端时不会启用范围光。
 
 ## 物理最小接入

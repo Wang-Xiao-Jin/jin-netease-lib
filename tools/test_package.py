@@ -8,10 +8,33 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from package import build, runtime_files
+from dragon_light.check_pack import check_pack
 import light_resources
 
 
 class PackageTest(unittest.TestCase):
+    def test_dragon_pack_rejects_gl_even_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertRaises(ValueError, check_pack, root)
+            (root / 'manifest.json').write_text('{}', encoding='utf-8')
+            check_pack(root)
+            stack = root / light_resources.STACK
+            stack.parent.mkdir()
+            stage = {'name': 'other_effect', 'pass_array': [{'material': 'native'}]}
+            config = {'render_order': [], 'process_array': [stage]}
+            stack.write_text(json.dumps(config), encoding='utf-8')
+            check_pack(root)
+            for material in ('jin_depth_light', 'custom_lamp'):
+                stage['pass_array'].append({'material': material})
+                stack.write_text(json.dumps(config), encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, material):
+                    check_pack(root, ['custom_lamp'])
+                stage['pass_array'].pop()
+            config['render_order'] = light_resources.light_bindings()['order']
+            stack.write_text(json.dumps(config), encoding='utf-8')
+            self.assertRaises(ValueError, check_pack, root)
+
     def test_namespaced_and_unprefixed(self):
         for ns in ("", "demo_scripts"):
             with tempfile.TemporaryDirectory() as tmp:
