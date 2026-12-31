@@ -9,12 +9,49 @@ BASE_RADIUS = 5.
 VOLUME_PERCENT = 25
 
 
+class PixelGrid(object):
+    RESOLUTIONS = (2, 4, 8, 16, 32, 64, 128)
+
+    def __init__(self, pixels=16, sizing='per_block', anchor='world', smooth=False):
+        if pixels not in self.RESOLUTIONS or sizing not in ('per_block', 'fixed'):
+            raise ValueError('Expected 2..128 pixels in powers of two and per_block or fixed sizing')
+        if anchor not in ('world', 'light') or not isinstance(smooth, bool):
+            raise ValueError('Expected world or light anchor and boolean smoothing')
+        self.pixels = pixels
+        self.sizing = sizing
+        self.anchor = anchor
+        self.smooth = smooth
+
+    def encode(self, light, eye, volume):
+        fixed = self.sizing == 'fixed'
+        world = self.anchor == 'world'
+        flags = (self.RESOLUTIONS.index(self.pixels) + 1) * 8 + 4 * fixed + 2 * world + self.smooth
+        packed = flags * 64 + int(sqrt(max(0., min(4., volume))) * 31.5 + .5)
+        if not world:
+            return space.subtract(light.position, eye), float(packed * 4096)
+        span = 1.
+        if fixed:
+            beam = light.beam
+            if beam is None:
+                span = 2. * light.radius
+            else:
+                span = beam.length if beam.start else 2. * beam.end
+        step = span / self.pixels
+        origin = []
+        for coord, camera in zip(light.position, eye):
+            cell, phase = divmod(int(floor(coord / step * 16. + .5)), 16)
+            origin.append(cell * step - camera)
+            packed = packed * 16 + phase
+        return tuple(origin), float(packed)
+
+
 class Profile(object):
-    def __init__(self, radius, level, volume, duration, color, flicker=False, merge_radius=0., merge_seconds=0.):
+    def __init__(self, radius, level, volume, duration, color, flicker=False, merge_radius=0., merge_seconds=0., grid=None):
         if radius <= 0 or duration <= 0 or not 0. <= level <= 1. or not 0. <= volume <= 1.:
             raise ValueError("Expected positive radius/duration and normalized level/volume")
         self.merge_radius = merge_radius
         self.merge_seconds = merge_seconds
+        self.grid = grid
         self.scale = radius / BASE_RADIUS
         self.level = level
         self.volume = volume
@@ -112,6 +149,7 @@ class Light(object):
         self.color = tuple(((color >> shift) & 255) / 255. for shift in (16, 8, 0))
         self.owner = owner
         self.profile = profile
+        self.grid = profile.grid
         self.position = position
         self.updated = now
 
@@ -148,6 +186,10 @@ class Lighting(object):
         self.limit = BUDGETS[1]
         self.radius = BASE_RADIUS
         self.volume = VOLUME_PERCENT / 100.
+        self.grid = None
+
+    def set_pixel_grid(self, pixels=16, sizing='per_block', anchor='world', smooth=False):
+        self.grid = None if pixels == 0 else PixelGrid(pixels, sizing, anchor, smooth)
 
     def select_backend(self, backend, sdk_version=SHADER_SDK_VERSION):
         if backend == 'OpenGL':
@@ -289,6 +331,8 @@ class Lighting(object):
         self.lights = [light for light in self.lights if now - light.updated < light.duration
                        and light.visible(eye)]
         self.pruned_at = now
+        for light in self.lights:
+            light.grid = light.profile.grid or self.grid
         if self.depth is not None and self.lights and self.daylight is not None:
             self.daylight.update(self.lights, now)
         if self.depth is not None and not self.depth.render(self.lights, eye, now, self.volume):

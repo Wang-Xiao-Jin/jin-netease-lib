@@ -98,6 +98,23 @@ def frame(eye, now, center, start, hit, forward):
 
 只改变本地画面，不放置光源方块或写入世界亮度。表面和体积散射使用相机深度裁剪，不等于从灯具发射的碰撞射线，也不生成阴影贴图。需要光束遇墙终止时由宿主提供首个命中点 `hit`，射灯则按命中距离限制 `length`。单层深度不能表示多层透光或完整阴影。
 
+### 像素光与连续光
+
+默认连续光。以下配置任选一行，不要每帧重复设置。更改场景设置后，下一帧生效。
+
+```python
+scene.set_pixel_grid(16, sizing='per_block', anchor='world', smooth=False)
+scene.set_pixel_grid(16, sizing='fixed', anchor='light', smooth=True)
+scene.set_pixel_grid(0)
+```
+
+- **密度**：`per_block` 每格固定像素数；`fixed` 在光源的参考尺寸上固定像素数。参考尺寸为点光直径、光束长度或射灯锥底直径。16 像素下，点光直径由 2 格变为 4 格，前者横向从 32 变为 64 像素，后者仍为 16 像素。可选 2、4、8、16、32、64、128。
+- **对齐**：`world` 从世界原点排列，光移动时格子不动；`light` 从光源位置排列，格子跟着光源移动。两者沿世界坐标轴排列。与方块纹理对齐建议选 `per_block` 和 `world`。
+- **平滑**：`smooth=False` 保留硬边；`True` 只在格子边界做平滑过渡。不会模糊场景颜色。像素化仅影响表面受光，体积光视线和深度遮挡保持连续，不降低屏幕渲染分辨率。
+- **单灯覆盖**：从 `jin_netease_lib.lighting` 导入 `PixelGrid`，构造 `Profile` 时传入 `grid=PixelGrid(16, 'per_block', 'world', True)`。不传则使用场景设置，改变参数请替换整个配置对象。脚本和着色器必须同步升级。
+
+像素模式复用第三向量的散射通道，用 24 位整数存储模式、分辨率、散射与世界对齐偏移。世界模式的光源位置精度为 1/16 个光照像素，散射强度使用 6 位平方根编码。关闭像素模式时使用原始浮点参数。
+
 `python tools/dragon_light/build.py --sdk 3.10` 或 `--sdk 3.11` 只生成渲染龙源码工程，**不包含可以直接运行的编译材质或游戏写入端**。宿主可用 `Lighting(api, dragon_writer=writer)` 注入写入端，`select_backend('RenderDragon', sdk_version='3.11')` 切换；写入端接收材质名元组和变动属性字典，全部成功时返回真。不提供写入端时不会启用范围光。
 
 ## 物理最小接入

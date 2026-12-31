@@ -19,7 +19,12 @@ def vector(light, eye, gain, volume):
     red, green, blue = light.color
     packed = (int(red * 63 + .5) * 4096 + int(green * 63 + .5) * 64
               + int(blue * 63 + .5) + int(gain * 63 + .5) * 262144)
-    return space.subtract(light.position, eye) + (light.radius,), float(packed), volume * light.volume_scale
+    scatter = volume * light.volume_scale
+    if light.grid is not None:
+        origin, scatter = light.grid.encode(light, eye, scatter)
+    else:
+        origin = space.subtract(light.position, eye)
+    return origin + (light.radius,), float(packed), scatter
 
 
 def batches(lights, eye, now, volume):
@@ -195,7 +200,7 @@ class DepthLights(object):
                     state = None
                     break
                 state.append((tuple(light.position), light.radius, light.color, light.level,
-                              light.exposure, light.volume_scale))
+                              light.exposure, light.volume_scale, light.grid))
             steady = (tuple(eye), volume, state) if state else None
             if steady is not None and steady == self.steady:
                 return True

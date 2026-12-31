@@ -37,7 +37,7 @@ def illuminate(sky, color):
         colors = depth_light.dragon_slot(group, depth_light.CAPACITY)
         source, axis = (depth_light.dragon_slot(group, slot) for slot in range(2))
         body.append(f'if ({source}.w < 0.0) {{')
-        body.append(f'    remaining *= 1.0 - beamContribution({source}, {axis}, {colors}, response, point, ray, surfaceDistance);')
+        body.append(f'    remaining *= 1.0 - beamContribution({source}, {axis}, {colors}, response, point, normal, ray, surfaceDistance);')
         body.append('} else {')
         for slot, channel in enumerate('xy'):
             position = depth_light.dragon_slot(group, slot)

@@ -78,6 +78,21 @@ def check(context, legacy):
     assert sample(beam=spot) > 0. and sample(beam=spot, offset=30) == 0.
     assert sample(4., beam=spot, volume=0.) > sample(8., beam=spot, volume=0.) > 0.
     assert sample(11., beam=spot, volume=0.) == sample(4., beam=spot, volume=0., offset=25) == 0.
+    grid_source = (-1., 0., -9., 5.)
+    hard = float(10 << 18)
+    soft = float(11 << 18)
+    def grid_pixel(offset, setup):
+        return sample(10., source=grid_source, volume=setup, offset=offset)
+    assert abs(grid_pixel(1, hard) - grid_pixel(2, hard)) < 1e-5
+    assert grid_pixel(2, hard) > grid_pixel(4, hard)
+    assert grid_pixel(2, hard) > grid_pixel(3, soft) > grid_pixel(4, hard)
+    assert abs(grid_pixel(1, float(14 << 18)) - grid_pixel(9, float(14 << 18))) < 1e-5
+    assert sample(1., beam=spot, volume=float((34 << 18) + (16 << 12))) == 0.
+    for offset in (0, 2, 5, 8, 11, 15, 18):
+        continuous = sample(beam=spot, volume=(16. / 31.5) ** 2, offset=offset)
+        for flags in (10, 11, 12, 13, 34, 35):
+            pixelated = sample(beam=spot, volume=float((flags << 18) + (16 << 12)), offset=offset)
+            assert abs(continuous - pixelated) < 1e-5
     peak = sample()
     assert abs(peak - (1. - math.exp(-0.25))) < 1e-4
     assert sample(volume=0.) == sample(3.) == sample(offset=45) == 0.

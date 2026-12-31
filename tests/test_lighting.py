@@ -128,6 +128,46 @@ class LightingTest(unittest.TestCase):
         self.assertRaises(ValueError, self.scene.add_spot, self.lamp, self.eye, (0., 0., 0.), self.eye, 0., 6.)
         self.assertRaises(ValueError, self.scene.add_ray, self.lamp, self.eye, self.center, self.eye, 0., -1.)
 
+    def test_grid_alignment_resolution_and_smoothing(self):
+        stage = self.scene.depth.stages[0]
+        center = (10.03125, -.03125, 3.)
+        self.scene.set_pixel_grid(16)
+        self.scene.add_point(self.lamp, center, self.eye, 0., 'grid')
+        self.scene.render(self.eye, 0.)
+        self.assertEqual(self.api.values[stage, 'light0'], [0., -.0625, 1., 3.])
+        word = int(self.api.values[stage, 'colors_radius'][2])
+        self.assertEqual((word >> 18, word & 4095), (34, 0x880))
+        self.scene.set_pixel_grid(16, smooth=True)
+        self.scene.render(self.eye, .1)
+        self.assertEqual(int(self.api.values[stage, 'colors_radius'][2]) >> 18, 35)
+        self.scene.set_pixel_grid(16, sizing='fixed', anchor='light')
+        self.scene.render(self.eye, .2)
+        self.assertEqual(self.api.values[stage, 'light0'], [.03125, -.03125, 1., 3.])
+        self.assertEqual(int(self.api.values[stage, 'colors_radius'][2]) >> 18, 36)
+        self.scene.set_pixel_grid(0)
+        self.scene.render(self.eye, .3)
+        self.assertEqual(self.api.values[stage, 'colors_radius'][2], .04)
+
+    def test_profile_override_beam_grid_and_exact_packing(self):
+        grid = lighting.PixelGrid(16, sizing='fixed', anchor='world', smooth=True)
+        profile = lighting.Profile(3., 1., .5, 1., 0xffffff, grid=grid)
+        self.scene.set_pixel_grid(8, anchor='light')
+        self.scene.add_ray(profile, (10.125, 0., 2.), (14.125, 0., 2.), self.eye, 0., owner='ray')
+        self.scene.add_spot(self.lamp, self.center, (0., -1., 0.), self.eye, 0., 5., owner='spot')
+        self.scene.render(self.eye, 0.)
+        stages = self.scene.depth.stages
+        self.assertEqual(self.api.values[stages[0], 'light0'], [0., 0., 0., -4.])
+        self.assertEqual(int(self.api.values[stages[0], 'colors_radius'][2]) >> 18, 39)
+        self.assertEqual(int(self.api.values[stages[1], 'colors_radius'][2]) >> 18, 24)
+        for pixels in lighting.PixelGrid.RESOLUTIONS:
+            grid = lighting.PixelGrid(pixels, sizing='fixed', smooth=True)
+            origin, packed = grid.encode(self.scene.lights[0], self.eye, 4.)
+            self.assertLessEqual(packed, 16777215)
+            self.assertEqual(int(packed), packed)
+        self.assertRaises(ValueError, lighting.PixelGrid, 3)
+        self.assertRaises(ValueError, lighting.PixelGrid, anchor='screen')
+        self.assertRaises(ValueError, lighting.PixelGrid, sizing='bad')
+
     def test_steady_cache_tracks_inputs_fade_and_cleanup(self):
         depth = self.scene.depth
         stage = depth.stages[0]

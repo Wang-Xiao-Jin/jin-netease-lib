@@ -65,9 +65,33 @@ highp float radialFalloff(highp float fraction) {
     return (1.0 - fraction) * (1.0 - fraction);
 }
 
+highp vec3 cellCenter(highp vec3 offset, highp float density, bool smoothEdges) {
+    highp vec3 scaled = offset * density;
+    if (!smoothEdges) return (floor(scaled + 0.0001) + 0.5) / density;
+    highp vec3 nearest = floor(scaled + 0.5);
+    highp vec3 edge = smoothstep(vec3(-0.18), vec3(0.18), scaled - nearest);
+    return (nearest + edge - 0.5) / density;
+}
+
+void sampleGrid(inout highp vec3 origin, inout highp float volume, inout highp vec3 point,
+                highp float span, highp vec3 normal) {
+    highp float flags = floor(volume / 262144.0);
+    highp float pixels = exp2(floor(flags / 8.0));
+    highp float density = mod(flags, 8.0) >= 4.0 ? pixels / max(span, 0.00001) : pixels;
+    bool smoothEdges = mod(flags, 2.0) > 0.5;
+    highp vec3 phase = mod(floor(volume / vec3(256.0, 16.0, 1.0)), 16.0);
+    highp vec3 anchor = origin;
+    origin += phase / (16.0 * density);
+    volume = mod(floor(volume / 4096.0), 64.0) / 31.5;
+    volume *= volume;
+    highp vec3 snapped = anchor + cellCenter(point - anchor, density, smoothEdges);
+    point = snapped - normal * dot(snapped - point, normal);
+}
+
 highp vec3 contribution(highp vec4 source, highp float tint, highp float volume, highp vec3 response, highp vec3 point,
                         highp vec3 normal, highp vec3 ray, highp float surfaceDistance) {
     if (source.w <= 0.0) return vec3(0.0);
+    if (volume >= 262144.0) sampleGrid(source.xyz, volume, point, source.w * 2.0, normal);
     highp float intensity = floor(tint / 262144.0) / 63.0;
     highp vec3 rgb = mod(floor(tint / vec3(4096.0, 64.0, 1.0)), 64.0) / 63.0;
     highp vec3 scatter = vec3(0.0);
@@ -144,8 +168,12 @@ highp vec2 beamInterval(highp vec3 origin, highp vec3 axis, highp float reach,
 }
 
 highp vec3 beamContribution(highp vec4 source, highp vec4 direction, highp vec4 params,
-                            highp vec3 response, highp vec3 point, highp vec3 ray, highp float depth) {
+                            highp vec3 response, highp vec3 point, highp vec3 normal, highp vec3 ray, highp float depth) {
     highp float reach = -source.w;
+    if (params.z >= 262144.0) {
+        highp float spanLength = direction.w > 0.0 ? reach : 2.0 * params.w;
+        sampleGrid(source.xyz, params.z, point, spanLength, normal);
+    }
     highp float surface = depth > 0.0 ? beamMask(point - source.xyz, direction.xyz, reach, direction.w, params.w, params.y) : 0.0;
     highp float path = 0.0;
     if (params.z > 0.0) {
@@ -183,7 +211,7 @@ void main() {
         highp vec3 response = surfaceResponse(color.rgb);
         highp vec3 remaining;
         if (EXTRA_VECTOR1.w < 0.0) {
-            remaining = 1.0 - beamContribution(EXTRA_VECTOR1, EXTRA_VECTOR2, EXTRA_VECTOR3, response, point, ray, surfaceDistance);
+            remaining = 1.0 - beamContribution(EXTRA_VECTOR1, EXTRA_VECTOR2, EXTRA_VECTOR3, response, point, normal, ray, surfaceDistance);
         } else {
             remaining = 1.0 - contribution(EXTRA_VECTOR1, EXTRA_VECTOR3.x, EXTRA_VECTOR3.z, response, point, normal, ray, surfaceDistance);
             remaining *= 1.0 - contribution(EXTRA_VECTOR2, EXTRA_VECTOR3.y, EXTRA_VECTOR3.w, response, point, normal, ray, surfaceDistance);
