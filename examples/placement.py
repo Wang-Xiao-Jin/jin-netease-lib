@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Axis-aligned crate against the +X face. Supply a scene and entity filter."""
-from netease_physics import space
-from netease_physics.placement import PlacementBox, fit_face
+from jin_netease_lib import space
+from jin_netease_lib.placement import PlacementBox, fit_face
 
 
 def fit_crate(scene, dimension, cell, hit, accept):

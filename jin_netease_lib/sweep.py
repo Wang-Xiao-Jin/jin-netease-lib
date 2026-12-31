@@ -2,7 +2,7 @@
 from itertools import product
 from math import ceil, cos, sin, sqrt
 
-from netease_physics import geometry as placement, space
+from jin_netease_lib import geometry as placement, space
 
 ZERO = (0.0, 0.0, 0.0)
 TINY = 1e-8

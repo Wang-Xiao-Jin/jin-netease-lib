@@ -2,8 +2,8 @@
 """Use selectable sensors for resting props, with support and approach checks."""
 from itertools import product
 
-from netease_physics import geometry as placement, space
-from netease_physics.sweep import bounds
+from jin_netease_lib import geometry as placement, space
+from jin_netease_lib.sweep import bounds
 
 CELL = 2
 FAR_SQ = 16 ** 2

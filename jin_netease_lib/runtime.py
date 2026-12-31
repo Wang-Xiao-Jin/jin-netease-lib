@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Binding for server-side, script-controlled box triggers."""
-from netease_physics import space
-from netease_physics.rest import Resting
-from netease_physics.step import Frame, MAX_SPIN
-from netease_physics.sweep import ZERO
+from jin_netease_lib import space
+from jin_netease_lib.rest import Resting
+from jin_netease_lib.step import Frame, MAX_SPIN
+from jin_netease_lib.sweep import ZERO
 
 
 def add_triggers(phys, parts, density=10.0):

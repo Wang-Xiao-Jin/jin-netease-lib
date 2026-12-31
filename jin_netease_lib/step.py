@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 from math import sqrt
 
-from netease_physics import geometry as placement, space
-from netease_physics.contacts import Neighbors
-from netease_physics.sweep import Terrain, ZERO, rotated
+from jin_netease_lib import geometry as placement, space
+from jin_netease_lib.contacts import Neighbors
+from jin_netease_lib.sweep import Terrain, ZERO, rotated
 
 MAX_SPIN = 24.0
 REST_SPEED = 1.8

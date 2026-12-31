@@ -2,8 +2,8 @@
 """Local face correction. A scene supplies blocks.GetBlockCollision."""
 import heapq
 
-from netease_physics import space
-from netease_physics.geometry import Box, WORLD_AXES, EPSILON
+from jin_netease_lib import space
+from jin_netease_lib.geometry import Box, WORLD_AXES, EPSILON
 
 
 class PlacementBox(Box):

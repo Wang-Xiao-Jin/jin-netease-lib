@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Ray = (origin, unit direction, reach). Origins inside a part are skipped."""
-from netease_physics import geometry as placement, space
+from jin_netease_lib import geometry as placement, space
 
 
 def ray_box(ray, lower, upper):

@@ -1,0 +1,15 @@
+{
+  "vertexShader": "shaders/uv_fullscreen.vertex",
+  "fragmentShader": "shaders/jin_depth_light.fragment",
+  "vertexFields": [
+    {"field": "Position"},
+    {"field": "UV0"}
+  ],
+  "samplerStates": [
+    {"samplerIndex": 0, "textureWrap": "Clamp", "textureFilter": "Bilinear"},
+    {"samplerIndex": 1, "textureWrap": "Clamp", "textureFilter": "Point"},
+    {"samplerIndex": 2, "textureWrap": "Clamp", "textureFilter": "Point"}
+  ],
+  "states": ["DisableDepthTest"],
+  "msaaSupport": "Both"
+}

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 from itertools import product
 
-from netease_physics import geometry as placement, space
-from netease_physics.sweep import ZERO, axis_box, cast
+from jin_netease_lib import geometry as placement, space
+from jin_netease_lib.sweep import ZERO, axis_box, cast
 
 SKIN = 0.015
 CELL_SIZE = 4

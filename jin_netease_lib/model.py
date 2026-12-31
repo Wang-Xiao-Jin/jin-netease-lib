@@ -2,7 +2,7 @@
 """Per-simulation settings and hooks. Sizes are full lengths in blocks."""
 from math import isinf, isnan
 
-from netease_physics import geometry, space
+from jin_netease_lib import geometry, space
 
 
 def vector(values, positive=False):

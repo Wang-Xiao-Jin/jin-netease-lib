@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Call from a server system after the entity and its components are ready."""
-from netease_physics.model import Policy, Shape
-from netease_physics.runtime import Physics
+from jin_netease_lib.model import Policy, Shape
+from jin_netease_lib.runtime import Physics
 
 
 def create_world(server_api, gravity):

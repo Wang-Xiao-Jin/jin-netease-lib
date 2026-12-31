@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+import unittest
+
+from jin_netease_lib import depth_light, lighting
+
+
+class Engine(object):
+    def __init__(self):
+        self.enabled = set()
+        self.values = {}
+        self.time = 6000
+        self.height = 0
+        self.failed = False
+
+    def GetEngineCompFactory(self):
+        return self
+
+    def GetLevelId(self):
+        return 'level'
+
+    def CreatePostProcess(self, level):
+        return self
+
+    def SetEnableByName(self, name, enabled):
+        if enabled:
+            self.enabled.add(name)
+        else:
+            self.enabled.discard(name)
+        return True
+
+    def SetParameter(self, name, key, value):
+        if name not in self.enabled or self.failed:
+            return False
+        self.values[name, key] = value
+        return True
+
+    def GetTime(self):
+        return self.time
+
+    def GetTopBlockHeight(self, column):
+        return self.height
+
+    def GetCurrentDimension(self):
+        return 0
+
+    def Set(self, key, value):
+        self.values[key] = value
+
+
+class LightingTest(unittest.TestCase):
+    eye = (10., 0., 2.)
+    center = (11., 2., 3.)
+
+    def setUp(self):
+        self.api = Engine()
+        self.scene = lighting.Lighting(self.api, material='demo_light', light_query='query.mod.lit')
+        self.scene.select_backend('OpenGL')
+        self.lamp = lighting.Profile(3., .7, .04, 1., 0xff6633)
+
+    def test_motion_replacement_and_cleanup(self):
+        name = depth_light.stage_names('demo_light')[0]
+        self.scene.add(self.lamp, self.center, self.eye, 0., 'lamp')
+        self.scene.illuminate('lamp', self.api, 1.)
+        self.scene.render(self.eye, 0.)
+        self.assertEqual(self.api.values[name, 'light0'], [1., 2., 1., 3.])
+        self.assertEqual(self.api.values['query.mod.lit'], 1.)
+        self.scene.add(self.lamp, self.eye, self.eye, .1, 'lamp')
+        self.scene.render(self.eye, .1)
+        self.assertEqual(self.api.values[name, 'light0'], [0., 0., 0., 3.])
+        self.scene.add(lighting.Profile(2., .2, 0., .1, 0xffffff), self.eye, self.eye, .2, 'lamp')
+        self.assertEqual(len(self.scene.lights), 1)
+        self.assertEqual(self.scene.lights[0].radius, 2.)
+        self.scene.stop('lamp')
+        self.scene.render(self.eye, .3)
+        self.assertFalse(self.api.enabled)
+        self.assertFalse(self.scene.active())
+        self.assertEqual(self.api.values['query.mod.lit'], 0.)
+
+    def test_pair_scattering_and_transient_merge(self):
+        flash = lighting.Profile(4., .7, .19, .2, 0xabcdef, merge_radius=1., merge_seconds=.08)
+        self.scene.add(flash, self.center, self.eye, 0.)
+        self.scene.add(flash, self.center, self.eye, .02)
+        self.scene.add(self.lamp, self.eye, self.eye, .02, ('test', 1))
+        self.scene.render(self.eye, .02)
+        self.assertEqual(len(self.scene.lights), 2)
+        self.assertEqual(self.api.values['demo_light_v2_0', 'colors_radius'][2:], [.19, .04])
+        self.scene.render(self.eye, .25)
+        self.assertEqual(self.api.values['demo_light_v2_0', 'light1'], [0.] * 4)
+        self.scene.render(self.eye, 1.1)
+        self.assertFalse(self.api.enabled)
+
+    def test_daylight_and_max_budget(self):
+        self.scene.daylight = lighting.Daylight(self.api, self.api, self.api)
+        self.scene.quality(2)
+        for index in range(17):
+            self.scene.add(self.lamp, self.center, self.eye, 0., ('lamp', index))
+        self.scene.render(self.eye, 0.)
+        self.assertEqual(self.api.enabled, set(depth_light.stage_names('demo_light')))
+        self.assertAlmostEqual(self.scene.lights[0].exposure, .4)
+        self.api.height = 4
+        self.scene.render(self.eye, .3)
+        self.assertEqual(self.scene.lights[0].exposure, 1.)
+        self.scene.render(None, .4)
+        self.assertFalse(self.api.enabled)
+
+    def test_failed_write_cleans_all_stages_and_reports(self):
+        self.api.failed = True
+        errors = []
+        self.scene.on_fallback = errors.append
+        self.scene.add(self.lamp, self.center, self.eye, 0.)
+        self.scene.render(self.eye, 0.)
+        self.assertIn('SetParameter', errors[0])
+        self.assertFalse(self.api.enabled)
+        self.assertIsNone(self.scene.depth)
+
+    def test_dragon_requires_host_and_does_not_load_opengl(self):
+        errors = []
+        self.scene.on_fallback = errors.append
+        self.scene.select_backend('RenderDragon')
+        self.assertIn('Exposed', errors[0])
+        self.assertIsNone(self.scene.depth)
+        self.assertFalse(self.api.enabled)

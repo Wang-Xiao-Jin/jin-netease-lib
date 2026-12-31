@@ -2,13 +2,13 @@
 """Run on CPython 2.7 or 3.x without a game installation."""
 import unittest
 
-from netease_physics import space
-from netease_physics.geometry import Box
-from netease_physics.model import Shape, Policy
-from netease_physics.picking import ray_parts
-from netease_physics.placement import PlacementBox, fit_face
-from netease_physics.runtime import Physics
-from netease_physics.sweep import ZERO, cast, Terrain
+from jin_netease_lib import space
+from jin_netease_lib.geometry import Box
+from jin_netease_lib.model import Shape, Policy
+from jin_netease_lib.picking import ray_parts
+from jin_netease_lib.placement import PlacementBox, fit_face
+from jin_netease_lib.runtime import Physics
+from jin_netease_lib.sweep import ZERO, cast, Terrain
 
 I = (0., 0., 0., 1.)
 STEP = {'dimensionId': 0, 'deltaTime': .05}

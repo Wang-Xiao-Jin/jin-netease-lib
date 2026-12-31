@@ -1,0 +1,111 @@
+// __multiversion__
+#ifdef GL_ES
+precision highp float;
+#endif
+#include "fragmentVersionCentroidUV.h"
+#include "uniformWorldConstants.h"
+
+LAYOUT_BINDING(0) uniform sampler2D TEXTURE_0;
+LAYOUT_BINDING(1) uniform sampler2D TEXTURE_1;
+LAYOUT_BINDING(2) uniform highp sampler2D TEXTURE_2;
+uniform highp vec4 EXTRA_VECTOR1;
+uniform highp vec4 EXTRA_VECTOR2;
+uniform highp vec4 EXTRA_VECTOR3;
+
+highp vec3 cameraRelativePosition(highp vec2 coord, highp float depth) {
+    highp vec3 ndc = vec3(coord, depth) * 2.0 - 1.0;
+#if __VERSION__ >= 300
+    highp vec4 world = inverse(PROJ * WORLDVIEW) * vec4(ndc, 1.0);
+    return world.xyz / world.w;
+#else
+    highp float divisor = ndc.z * PROJ[2].w - PROJ[2].z;
+    highp float viewZ = (PROJ[3].z - ndc.z * PROJ[3].w) / (abs(divisor) < 0.000001 ? 0.000001 : divisor);
+    highp float clipW = PROJ[2].w * viewZ + PROJ[3].w;
+    highp vec2 viewXY = (ndc.xy * clipW - PROJ[2].xy * viewZ - PROJ[3].xy) / vec2(PROJ[0].x, PROJ[1].y);
+    return (vec3(viewXY, viewZ) - WORLDVIEW[3].xyz) * mat3(WORLDVIEW);
+#endif
+}
+
+highp float radialIntegral(highp float offset, highp float chordSquared) {
+    highp float square = offset * offset;
+    return offset * (chordSquared * chordSquared + square * (0.2 * square - (2.0 / 3.0) * chordSquared));
+}
+
+highp float lightPath(highp vec4 source, highp vec3 ray, highp float surfaceDistance) {
+    highp vec3 center = source.xyz / source.w;
+    highp float along = dot(center, ray);
+    highp vec3 perpendicular = center - along * ray;
+    highp float chordSquared = 1.0 - dot(perpendicular, perpendicular);
+    if (chordSquared <= 0.0) return 0.0;
+    highp float halfChord = sqrt(chordSquared);
+    highp float start = max(-halfChord, -along);
+    highp float end = halfChord;
+    if (surfaceDistance > 0.0) end = min(end, surfaceDistance / source.w - along);
+    if (end <= start) return 0.0;
+    return 0.9375 * max(0.0, radialIntegral(end, chordSquared) - radialIntegral(start, chordSquared));
+}
+
+highp vec3 surfaceResponse(highp vec3 color) {
+    highp float peak = max(color.r, max(color.g, color.b));
+    highp vec3 reflectance = clamp(color / (0.14 + 0.72 * peak), 0.0, 1.0);
+    return mix(vec3(0.08), vec3(1.0), reflectance);
+}
+
+highp float radialFalloff(highp float fraction) {
+    highp float segment = fraction * 5.0;
+    if (segment < 1.0) return 1.0 + segment * segment * (-0.45 + 0.20 * segment);
+    if (segment < 2.0) {
+        segment -= 1.0;
+        return 0.75 + segment * (-0.30 + segment * (-0.15 + 0.10 * segment));
+    }
+    if (segment < 3.0) {
+        segment -= 2.0;
+        return 0.40 + segment * (-0.30 + segment * (0.04 + 0.02 * segment));
+    }
+    return (1.0 - fraction) * (1.0 - fraction);
+}
+
+highp vec3 contribution(highp vec4 source, highp float tint, highp float volume, highp vec3 response, highp vec3 point,
+                        highp vec3 normal, highp vec3 ray, highp float surfaceDistance) {
+    if (source.w <= 0.0) return vec3(0.0);
+    highp float intensity = floor(tint / 262144.0) / 63.0;
+    highp vec3 rgb = mod(floor(tint / vec3(4096.0, 64.0, 1.0)), 64.0) / 63.0;
+    highp vec3 scatter = vec3(0.0);
+    if (volume > 0.0) {
+        highp float path = lightPath(source, ray, surfaceDistance);
+        scatter = rgb * (1.0 - exp(-volume * intensity * path));
+    }
+    highp float radius = source.w;
+    highp vec3 delta = source.xyz - point;
+    highp float squared = dot(delta, delta);
+    if (surfaceDistance <= 0.0 || squared >= radius * radius) return scatter;
+    highp float distanceToLight = sqrt(squared);
+    highp float facing = dot(normal, normal) > 0.0 ? dot(delta, normal) / max(distanceToLight, 0.001) : 1.0;
+    highp float nearLight = 1.0 - smoothstep(1.0, max(1.01, radius), distanceToLight);
+    highp float diffuse = mix(clamp(0.65 + facing * 0.35, 0.0, 1.0), 1.0, nearLight);
+    highp float gain = intensity * diffuse * radialFalloff(distanceToLight / radius);
+    highp vec3 surface = response * mix(rgb, vec3(1.0), 0.42 * nearLight) * gain;
+    return surface + (1.0 - surface) * scatter;
+}
+
+void main() {
+    vec4 color = texture2D(TEXTURE_0, uv);
+    highp float depth = texture2D(TEXTURE_2, uv).r;
+    highp vec3 point = cameraRelativePosition(uv, depth < 1.0 ? depth : 0.5);
+    highp float distanceFromEye = max(length(point), 0.00001);
+    highp vec3 ray = point / distanceFromEye;
+    highp float surfaceDistance = depth < 1.0 ? distanceFromEye : 0.0;
+    highp vec3 normal = vec3(0.0);
+#if __VERSION__ >= 300
+    highp vec3 plane = cross(dFdx(point), dFdy(point));
+    normal = plane * inversesqrt(max(dot(plane, plane), 0.000000000001));
+    if (dot(point, normal) > 0.0) normal = -normal;
+#endif
+    if (depth > 0.0) {
+        highp vec3 response = surfaceResponse(color.rgb);
+        highp vec3 remaining = 1.0 - contribution(EXTRA_VECTOR1, EXTRA_VECTOR3.x, EXTRA_VECTOR3.z, response, point, normal, ray, surfaceDistance);
+        remaining *= 1.0 - contribution(EXTRA_VECTOR2, EXTRA_VECTOR3.y, EXTRA_VECTOR3.w, response, point, normal, ray, surfaceDistance);
+        color.rgb += (1.0 - color.rgb) * (1.0 - remaining);
+    }
+    gl_FragColor = color;
+}

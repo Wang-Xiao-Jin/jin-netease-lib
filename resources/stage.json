@@ -1,0 +1,16 @@
+{
+  "name": "jin_depth_light_v2_0",
+  "enable": false,
+  "paras": [
+    {"name": "light0", "value": [0.0, 0.0, 0.0, 0.0], "range": [-2147483648.0, 2147483648.0]},
+    {"name": "light1", "value": [0.0, 0.0, 0.0, 0.0], "range": [-2147483648.0, 2147483648.0]},
+    {"name": "colors_radius", "value": [0.0, 0.0, 0.0, 0.0], "range": [0.0, 16777215.0]}
+  ],
+  "pass_array": [
+    {
+      "render_target": {"width": 1.0, "height": 1.0},
+      "material": "jin_depth_light",
+      "depth_enable": true
+    }
+  ]
+}

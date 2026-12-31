@@ -1,8 +1,10 @@
-# netease-physics
+# 尽的网易Lib
 
-网易《我的世界》基岩版 ModSDK 的脚本刚体库。适合需要堆叠、翻倒、投掷或精确选取的自定义实体。引擎 PhysX 负责积分，脚本在模拟前后处理地形、刚体接触和休眠。运行时代码兼容 Python 2.7，不依赖第三方 Python 包。项目由社区维护，与网易和 Mojang 无隶属关系。
+网易《我的世界》基岩版 ModSDK 的 Python 物理与动态光照库。服务端碰撞、客户端补光可以独立使用，不依赖具体玩法模组。引擎 PhysX 负责积分，脚本在模拟前后处理地形、刚体接触和休眠。运行时代码兼容 Python 2.7，不依赖第三方 Python 包。项目由社区维护，与网易和 Mojang 无隶属关系。
 
-[下载 v0.1.0 运行包](https://github.com/Wang-Xiao-Jin/netease-physics/releases/tag/v0.1.0) · [服务端示例](examples/server.py) · [测试用例](tests/test_physics.py) · [MIT 许可证](LICENSE)
+[客户端补光示例](examples/client.py) · [服务端示例](examples/server.py) · [测试用例](tests/test_physics.py) · [MIT 许可证](LICENSE)
+
+当前源码版本 **0.2.0**。原项目 `netease-physics` 更名为 `jin-netease-lib`。从 0.1.0 升级时，将旧 Python 包 `netease_physics` 的导入改为 `jin_netease_lib`，同步替换分发副本；不要同时装入旧版和新版。历史版本仅包含物理模块。
 
 ## 能做什么
 
@@ -13,25 +15,53 @@
 | `rest`、`runtime` | 停放时关闭重力，支撑变化或受到冲量时唤醒，按维度管理每一步 |
 | `picking` | 将射线变换到局部空间，返回最近命中实体、交点和法线 |
 | `placement` | 保留原命中面，在两个切向方向上尝试避让邻块，供客户端预览和服务端复核共用 |
+| `lighting` | 客户端光源、更新和到期回收、日照、波动、重叠限亮 |
+| `depth_light` | 深度范围光与体积光参数、后处理阶段管理、ShaderSDK 写入适配 |
 
 ## 安装
 
-运行包只含 `netease_physics/` 和许可证，不包含行为包清单、实体资源或启动脚本。若行为包脚本根支持顶层导入，可将发布包解压到该根目录。多个模组共存时，建议放在自己的脚本命名空间内。在源码仓库中用 Python 3.8+ 构建，例如脚本包名是 `my_scripts` 时运行
+运行包只含 `jin_netease_lib/` 和许可证，不包含行为包清单、实体资源或启动脚本。若行为包脚本根支持顶层导入，可将发布包解压到该根目录。多个模组共存时，建议放在自己的脚本命名空间内。在源码仓库中用 Python 3.8+ 构建，例如脚本包名是 `my_scripts` 时运行
 
 ```sh
-python tools/package.py physics.zip --namespace my_scripts
+python tools/package.py jin-netease-lib.zip --namespace my_scripts
 ```
 
-将压缩包解压到现有的 `my_scripts/` 下，并把示例的导入前缀改为 `my_scripts.netease_physics`。构建工具会改写内部导入，拒绝覆盖已有压缩包。直接复制源码后只改目录名会留下旧的导入路径。
+将压缩包解压到现有的 `my_scripts/` 下，并把示例的导入前缀改为 `my_scripts.jin_netease_lib`。构建工具会改写内部导入，拒绝覆盖已有压缩包。直接复制源码后只改目录名会留下旧的导入路径。
 
-## 最小接入
+## 客户端动态光照
+
+使用 OpenGL 时，除了脚本包还需把片元着色器、材质和八个后处理阶段装入资源包。先选取**目标客户端同版本**已有完整原生后处理定义和材质的资源包作为基底；宿主已有其他后处理时先合并它们。以下命令从基底读取，不修改原文件，输出独立 ZIP：
+
+```sh
+python tools/light_resources.py --base path/to/base_pack lights.zip
+```
+
+检查生成的 `graphics_settings/post_process.json`、`materials/postprocess.material` 和 `shaders/glsl/jin_depth_light.fragment`，确认保留原生及第三方阶段后合入目标资源包。缺少原生九阶段、同名冲突或输出已存在会中止。多个项目同时使用时，传 `--material my_lamp` 并在代码中传 `Lighting(api, material='my_lamp')`。只使用物理时无需合并光照资源。
+
+```python
+from jin_netease_lib.lighting import Lighting, Profile
+
+lights = Lighting(clientApi)
+lights.select_backend('OpenGL')
+lamp = Profile(radius=3., level=.55, volume=.04, duration=.25, color=0xffb750)
+lights.add(lamp, center, camera_position, now_seconds, owner='lantern')
+lights.render(camera_position, now_seconds)
+```
+
+在渲染帧用同一时间源（秒）刷新中心和相机世界坐标；同一 owner 会更新而非重复创建。短时闪光可省略 owner。光源停止后仍需调用 `render` 完成回收；移除时调用 `stop(owner)`，切换维度或退出时调用 `clear()`。可选 `Daylight`、自发光查询名和合并参数由宿主提供。详见 [Lamp 示例](examples/client.py)。
+
+默认最多 8 个光源，`quality(2)` 为 16 个，`quality(0)` 关闭。每阶段两个相机相对光源及一个颜色强度向量，仅使用前三个自定义向量。只改变本地画面，不放置光源方块，不写世界亮度。单层深度不能表示多层透光或完整阴影。
+
+`python tools/dragon_light/build.py --sdk 3.10` 或 `--sdk 3.11` 只生成渲染龙源码工程，**不包含可以直接运行的编译材质或游戏写入端**。宿主可用 `Lighting(api, dragon_writer=writer)` 注入写入端，`select_backend('RenderDragon', sdk_version='3.11')` 切换；写入端接收材质名元组和变动属性字典，全部成功时返回真。不提供写入端时不会启用范围光。
+
+## 物理最小接入
 
 例子假设项目已有服务端系统、可用的实体 ID 和正确配置的实体资源。先用单个无 AI 的自定义物体测试，再启用堆叠。使用命名空间安装时对下列导入做相同调整。
 
 ```python
 import mod.server.extraServerApi as api
-from netease_physics.model import Policy, Shape
-from netease_physics.runtime import Physics
+from jin_netease_lib.model import Policy, Shape
+from jin_netease_lib.runtime import Physics
 
 # 示例值，需与目标场景向下重力的绝对值一致
 policy = Policy({'crate': Shape((0.6, 0.8, 0.6))}, gravity=32.0)
@@ -60,7 +90,7 @@ physics = Physics(api.GetEngineCompFactory(), api.GetLevelId(),
 ## 射线与贴面放置
 
 ```python
-from netease_physics.picking import ray_parts
+from jin_netease_lib.picking import ray_parts
 
 ray = ((0., 0.4, -3.), (0., 0., 1.), 5.)
 shape = policy.shapes['crate']
@@ -78,6 +108,8 @@ hit = ray_parts(ray, targets)
 python -B -m unittest discover -s tests
 python -B tools/test_package.py
 ```
+
+可选 GPU 检查：使用安装了 ModernGL 的 Python 3 运行 `tools/check_depth_light.py` 和 `tools/dragon_light/check_gpu.py`。它们在离线环境核验数学和参数，不代表游戏已加载。
 
 第一组可用 Python 2.7 或 3 运行，采用本地模拟组件。第二组在 Python 3 下验证两种导入布局和压缩包边界。发布前还需在目标游戏版本验证引擎事件、落地与休眠、拆除支撑、旋转命中、世界退出和重新进入。
 
