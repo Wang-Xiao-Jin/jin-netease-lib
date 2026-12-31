@@ -27,7 +27,8 @@ class PackageTest(unittest.TestCase):
                     self.assertEqual({path: archive.read(path) for path in archive.namelist()}, runtime_files(ns))
                     archive.extractall(dest)
                 module = (ns + "." if ns else "") + "jin_netease_lib"
-                code = ("from " + module + " import runtime, picking, placement, model, lighting, depth_light; "
+                code = ("from " + module + " import runtime, picking, placement, model, lighting, depth_light, held_particle; "
+                        "assert held_particle.space.__name__ == '" + module + ".space'; "
                         "assert lighting.DepthLights is depth_light.DepthLights")
                 subprocess.check_call([sys.executable, "-E", "-B", "-c", code], cwd=tmp)
 
