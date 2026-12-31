@@ -25,6 +25,11 @@ def slide(velocity, normal, pressure, friction, separating=()):
 class Frame(object):
     def __init__(self, world, dimension, step, policy, rest=None):
         self.policy = policy
+        self.settings = policy.settings
+        if step > 0:
+            self.settings.flush()
+            self.settings.step += 1
+        self.stats = self.settings.stats if self.settings.enabled() else None
         self.rest = rest
         self.world = world
         self.step = step
@@ -40,6 +45,8 @@ class Frame(object):
         # Parked props already provide a static contact without a pose read.
         active = []
         parked = []
+        if self.stats is not None:
+            self.stats.update(steps=self.stats.get('steps', 0) + 1, active=0, parked=0)
         for body in bodies:
             if body.parked:
                 parked.append(body)
@@ -50,6 +57,8 @@ class Frame(object):
             if foot and rotation:
                 height = foot[1] + space.up_axis(rotation)[1] * self.policy.shapes[body.kind].half[1]
                 active.append((height, body, foot, rotation))
+        if self.stats is not None:
+            self.stats.update(active=len(active), parked=len(parked))
         for height, body, foot, rotation in sorted(active, key=lambda item: item[0]):
             self.advance(body, throws, foot, rotation)
         # A hit re-enables gravity immediately. Process the parked set last
@@ -62,6 +71,17 @@ class Frame(object):
         if self.step <= 0:
             return
         actor, phys = body.actor, body.phys
+        options = self.settings.resolve(body)
+        disabled = not options['gravity_enabled']
+        if disabled != body.gravity_disabled or (body.parked and not options['sleep']):
+            if not body.activate(self.world):
+                return
+            if disabled != body.gravity_disabled:
+                if not phys.SetActorFlag(self.world.enums.PxActorFlag.eDISABLE_GRAVITY, disabled):
+                    raise RuntimeError("SetActorFlag failed")
+                body.gravity_disabled = disabled
+        if not options['sleep'] and phys.IsSleeping():
+            phys.WakeUp()
         release = throws.get(actor)
         if body.parked and not release and body.rest.sleeping(body):
             lower, upper = body.envelope
@@ -78,7 +98,7 @@ class Frame(object):
         rotation = rotation or (release.rotation if launch else phys.GetQuaternion())
         if not foot or not rotation:
             return
-        if sleeping and not self.policy.active(body) and not link:
+        if sleeping and options['sleep'] and not self.policy.active(body) and not link:
             if body.rest is None:
                 return
             if not body.restoring and body.rest.settled(body, foot, rotation, sleeping=True):
@@ -87,7 +107,7 @@ class Frame(object):
         velocity = release.velocity if launch else ZERO if sleeping else phys.GetLinearVelocity()
         if not velocity:
             return
-        change = space.add(pending, self.gravity)
+        change = pending if disabled else space.add(pending, self.gravity)
         forecast = space.add(velocity, change)
         spin = release.spin if launch else ZERO if sleeping else phys.GetAngularVelocity() or ZERO
         radius = self.policy.shapes[body.kind].radius
@@ -105,7 +125,7 @@ class Frame(object):
             half = tuple(box.radius(axis) for axis in placement.WORLD_AXES)
             arc = min(radius * 2, sqrt(space.dot(spin, spin)) * radius * self.step)
             self.rest.moving(body, pivot, half, space.scale(forecast, self.step), arc, base)
-        if (not release and not link and not self.policy.active(body) and body.rest is not None
+        if (options['sleep'] and not release and not link and not self.policy.active(body) and body.rest is not None
                 and not body.restoring and pending == ZERO and moving == forecast
                 and space.dot(velocity, velocity) < 0.32 ** 2 and space.dot(spin, spin) < 0.65 ** 2):
             if body.rest.settled(body, foot, rotation, base):
@@ -113,6 +133,10 @@ class Frame(object):
         else:
             body.rest_sample = None
         corrected, angular = (moving, spin) if host else self.limit(body, boxes, pivot, moving, spin, support)
+        if any(options['lock_translation']):
+            corrected = tuple(0. if flag else v for flag, v in zip(options['lock_translation'], corrected))
+        if any(options['lock_rotation']):
+            angular = tuple(0. if flag else v for flag, v in zip(options['lock_rotation'], angular))
         if launch or corrected != forecast:
             value = velocity if corrected == forecast else space.subtract(corrected, change)
             if not phys.SetLinearVelocity(value):
@@ -126,7 +150,14 @@ class Frame(object):
 
     def limit(self, body, boxes, pivot, velocity, spin, support=None):
         propelled = self.policy.propelled(body)
+        opts = body.options
         static, friction, restitution = self.policy.shapes[body.kind].material
+        if opts['static_friction'] is not None:
+            static = opts['static_friction']
+        if opts['dynamic_friction'] is not None:
+            friction = opts['dynamic_friction']
+        if opts['restitution'] is not None:
+            restitution = opts['restitution']
         separating = self.neighbors.separating.get(body.actor, ())
         bearing = False
         penetration = 0.0

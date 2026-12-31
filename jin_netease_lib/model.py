@@ -5,6 +5,9 @@ from math import isinf, isnan
 from jin_netease_lib import geometry, space
 
 
+from jin_netease_lib.settings import Settings
+
+
 def vector(values, positive=False):
     values = tuple(float(x) for x in values)
     if len(values) != 3 or any(isinf(x) or isnan(x) or (positive and x <= 0) for x in values):
@@ -32,9 +35,10 @@ class Shape(object):
 class Policy(object):
     """Create one policy per world. Override only the hooks a game needs."""
     def __init__(self, shapes, gravity, ignored=()):
+        self.settings = Settings()
         self.shapes = dict(shapes)
         self.gravity = float(gravity)
-        if not self.shapes or self.gravity <= 0 or isnan(self.gravity) or isinf(self.gravity):
+        if self.gravity <= 0 or isnan(self.gravity) or isinf(self.gravity):
             raise ValueError("Supply shapes and a positive gravity magnitude")
         self.ignored = frozenset(ignored)
 
