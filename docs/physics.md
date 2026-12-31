@@ -1,20 +1,27 @@
 # 网易基岩物理 API 接入与验收
 
-本页对应物理模块提交 `68e5c7c`。宿主负责订阅物理步事件、提供可用的实体和清理生命周期。较早的[设计](physics-api-design.md)及[功能清单](physics-features.md)包含后续计划。运行时以 `world.capabilities()` 返回的可配置项和下列接口为准。
+本页覆盖物理模块 A 至 G 版，当前对应提交 `e49af99`。宿主负责订阅物理步事件、提供可用的实体和清理生命周期。较早的[设计](physics-api-design.md)及[功能清单](physics-features.md)包含后续计划。运行时以 `world.capabilities()` 返回的可配置项和下列接口为准。
 
 ## 最小接入
 
 ```python
 from jin_netease_lib import physics as px
 
-world = px.World.from_server(serverApi, gravity=20.)
+world = px.World.from_server(serverApi, gravity=scene_gravity)
 world.define("crate", px.Box((.625, .9375, .625)), layer="prop")
 world.pair("prop", "block", px.A_ONLY)
 world.pair("prop", "mob", px.A_ONLY, px.BEGIN | px.END)
 world.pair("prop", "player", px.IGNORE)
 world.configure(diagnostics=True)
-body = world.attach(entity_id, dimension_id, "crate", px.NEW)
-body.configure(query_mask=px.ATTACK | px.USE, contact_torque=True)
+
+def added(args):
+    if args.get("engineTypeStr") != "example:crate":
+        return
+    entity_id = args["id"]
+    if not world.factory.CreateControlAi(entity_id).SetBlockControlAi(False, False):
+        raise RuntimeError("Cannot disable mob AI")
+    body = world.attach(entity_id, args["dimensionId"], "crate", px.NEW)
+    body.configure(query_mask=px.ATTACK | px.USE, contact_torque=True)
 
 # Hook each callback once, on the matching server simulation phase.
 def before(args):
@@ -23,6 +30,10 @@ def before(args):
 def after(args):
     world.after_step(args)
 ```
+
+把 `added` 绑定到服务端 `AddEntityServerEvent`。只在该回调中对本项目拥有的自定义实体调用 `NEW`。实体定义需要移除原版 `minecraft:physics` 并关闭 AI。在创建实体返回之后补调会失败。接入已初始化的主体使用 `ADOPT`。
+
+`scene_gravity` 必须与当前维度实际向下加速度的绝对值一致。它用于预测，不修改引擎场景。实机把 32 误填为 20 时三种新形状均陷入约 0.0375 格，匹配后间隙约 0.001 格。宿主不要为接入本库而修改所有实体的全局重力。
 
 使用打包工具指定命名空间后，相应调整导入前缀。尺寸为格，传入完整宽高深。复合盒的 `parts` 每项为局部中心和半尺寸。脚点作为模型原点。每次正式物理步传入引擎的 `dimensionId` 和秒数 `deltaTime`。实体移除时调用 `world.remove(entity_id)`，该方法只解除库的管理和连接。
 
@@ -55,7 +66,7 @@ print(body.explain("contact_torque"))
 | `joint_support`, `fast_sweep` | 低速固定组共用地面支撑、略过零位移平移检测。关闭后保留原生连接和转动扫掠 |
 | `diagnostics` | 在世界级启用 `get_statistics()`，记录步数、活跃与停放数量。耗时另用网易 mc_profiler |
 
-固定组取实际地面覆盖到的盒角估算支撑，只在低速、无额外冲击且成员均允许时介入。细窄支点、快速复杂链条与长时间跨区块重载需另测。球、胶囊、软体、风场、浮力和破坏尚无通用求解接口。
+固定组取实际地面覆盖到的盒角估算支撑，只在低速、无额外冲击且成员均允许时介入。细窄支点、快速复杂链条与长时间跨区块重载需另测。曲面、软体、介质和破坏的接入边界见下文。
 
 ## 2026-12-31 回归记录
 
@@ -77,3 +88,84 @@ print(body.explain("contact_torque"))
 按三轮累计值中位数，物理步入口减少 40.2%，盒投影减少 77.6%。分析器本身有开销，主机有并行任务。关闭分析器后另用服务端逻辑回调记录 540 个间隔，以连续 3 段各 180 个间隔的分位数中位数对照。D 的 P50、P95、P99 分别为 32.603、48.777、52.171 ms，E 为 31.179、48.493、50.102 ms。该指标包含整个服务端调度，无法从中推断单个物理步的独占时间或客户端 FPS。未覆盖全部拥挤堆叠、连续高速碰撞、长链压力和设备档位。
 
 回退单项优先使用开关。回退完整物理模块时，在接入仓库选择已验证的前一提交，重新打包相同命名空间并检查锁文件。回退新增关节 API 之前需同步回退使用该接口的宿主代码。
+
+## F、G 版扩展
+
+当前物理提交为 `e49af99`。F 版 `2ad72b8` 引入可选的关节、介质和变形。G 版加入曲面与凸包扫掠、接触轴缓存和调试导出。下列代码按需组合，每个世界只注册一次事件。
+
+### 关节
+
+```python
+hinge = world.connect(body, parent, hit, px.HINGE, axis=(0., 1., 0.),
+                      limits=(-.7, .7), motor=(.5, 20.), breaking=(800., 50.))
+slide = world.connect(carriage, rail, hit2, px.SLIDER, axis=(1., 0., 0.), limits=(-1., 1.))
+ball = world.connect(link, base, hit3, px.BALL)
+spring = world.connect(weight, beam, hit4, px.SPRING, anchor=beam_point,
+                       slack=.8, spring=(80., 6.))
+```
+
+铰链限位用弧度，马达元组为目标角速度和最大扭矩，滑轨限位用格，弹簧参数为刚度和阻尼。默认不装马达、限位或断裂阈值。可用 `breaking=(force, torque)` 限制连接，单轴阈值用 -1 关闭。断裂后读 `joint.broken`。更换关节参数时解除旧连接再创建。不同端点的世界锚点分别传 `hit` 和 `anchor`。设置失败时回收该次创建的原生句柄。
+
+### 形状、质量和连续碰撞
+
+```python
+world.define("ball", px.Sphere(.3), layer="prop", density=10.)
+world.define("capsule", px.Capsule(.25, .5), layer="prop")
+world.define("ramp", px.Convex([(-.4,0.,-.4),(.4,0.,-.4),(-.4,0.,.4),
+                               (.4,0.,.4),(0.,.6,0.)]), layer="prop")
+world.define("heavy_base", px.Box((.6,1.,.6), center=(0.,.28,0.),
+                                inertia=(.11,.06,.11)), layer="prop")
+```
+
+球参数是半径。胶囊第二个值是两球心间距。凸包接受 4 至 32 个不共面的局部点。原生盒形触发器用于发现主体，库的射线和扫掠使用实际曲面或凸包。外部系统的原生射线仍可命中代理盒。球体、胶囊按实际体积算质量。凸包默认用外包盒估算体积及惯量，复杂形状可覆写局部质心及单位质量惯量对角线。自定义惯量作用在脚本冲量路径，不会重写原生关节的惯量张量。
+
+- `relative_ccd` 收集单步移动超过一格的相向刚体，`angular_ccd` 按弧长细分转动，`contact_cache` 复用上一帧同一体对、同一姿态和尺寸的投影。三者默认打开，可用 `configure` 逐项关闭。关闭扩展后仍保留原有线性扫掠。
+- 转动检测有采样上限，刚体对每步最多 96 段，地形最多 128 段。圆角扫掠最多细化 16 次。极薄几何、超高角速度和两个同时高速翻滚的物体仍可能漏检。盒体停放和固定组合的角点支撑暂不应用于曲面及任意凸包。
+
+### 水面、风和阻力
+
+```python
+world.policy.medium = lambda body, center: dict(surface=62., flow=(.8,0.,0.), wind=(2.,0.,0.))
+body.configure(air_drag=.08, water_drag=3., buoyancy=12.)
+body.reset("air_drag", "water_drag", "buoyancy")
+```
+
+介质采样由宿主提供。水面为世界坐标 Y，水流、风速为格每秒，阻力是响应速率，浮力参数按流体密度解释，三个系数默认为零。没有水面时按空气计算。当前按各部件竖直投影估计浸没比例，作用于质心，不含波浪或水压转矩。
+
+### 破坏、软体和调试
+
+```python
+def break_parts(body, strength, point, normal):
+    shape = world.policy.shapes[body.kind]
+    pieces = list(px.fragments(body, world.pos(body.actor), shape))
+    return host_queue_replacement(body.actor, pieces)
+
+world.policy.fracture = break_parts
+body.configure(break_impulse=15.)
+mesh = px.SoftBody([(0.,4.,0.),(.5,4.,0.),(1.,4.,0.)],
+                   [(0,1),(1,2)], pinned=[0], compliance=.0001, tear=1.4)
+world.add_soft(mesh, dimension_id, terrain=True)
+mesh.impulse(2, (0.,-3.,0.))
+mesh.enabled = False
+world.remove_soft(mesh)
+```
+
+破坏阈值默认为零，表示关闭。碰撞达到阈值后，每步只派发最强一次，返回 False 允许以后重试。宿主实现示例中的 `host_queue_replacement`，负责生成和回收实体。每个预制部件给出世界中心、半尺寸、姿态、质量、线速度及角速度。单盒不会自动切割。软体采用 XPBD 距离约束，支撑体积时需要加对角线。支持固定节点、暂停、局部冲击、地形投影和断边，断边记录在 `mesh.broken`。宿主负责网格渲染，不含自碰撞、流体求解和软硬体双向耦合。
+
+```python
+lines = []
+world.policy.debug_draw = px.DebugLines(lambda a, b, tag: lines.append((a,b,tag)))
+body.configure(debug_draw=True)
+# Clear lines before the step. After the step export a non-empty frame.
+if lines:
+    svg_text = px.DebugLines.svg(lines)
+```
+
+调试默认关闭。使用 `box`、`curve`、`center`、`contact` 和 `normal` 标签区分几何、质心、接触点和法线。回调仅收集当前参与计算的对象。按帧清空，避免长时间保存线段。导出 SVG 字符串或对接宿主的绘制工具，不会自动向玩家展示调试图形。
+
+### F、G 实机审查记录
+
+- F 版逐项创建、关闭、重建、释放铰链、滑轨、球形关节和弹簧。铰链马达和限位设置成功，读取断裂阈值为 1500 N 与 500 N·m。另用极低断裂阈值 (0.1, 0.1) 做实机超载，关节报告 broken，原生句柄和连接记录均被释放。测试介质使用宿主提供的恒定水面和水平流速，软体断边记录为 (0, 1)。
+- G 版通过临时实体的 AddEntityServerEvent 接入独立 World。在相同重力下，球、胶囊和四棱锥从地面上方三格释放，采样 43、83、123、163 时均在离地约 0.001 格处。三者各触发一次超过阈值的回调，另测双部件组合从三格高处落下，阈值回调收到冲量 18.432。宿主用 fragments 的结果替换原体，生成两个独立刚体，质量各 0.64，与拆分结果一致，两块均落地停稳。调试帧包含质心和接触法线，SVG 序列化成功。
+- 相向碰撞双方初速度大小分别设为 24、48、72 格每秒。三组的中心间距最小值均为 0.625 格，等于模型宽度。三组首步求解后的速度大小均约 23.66 格每秒，已发生提前减速。
+- 六层堆叠最后 110 次采样，各层脚点极差小于记录精度 0.00001 格。与 E 版相同的旋转负载下，G 版 mc_profiler 三轮各 120 步，Bodies.pre_simulate 累计 CPU 秒数 1.7188、1.6406、1.7969。新增功能有成本，此处不沿用 E 版的降幅。
