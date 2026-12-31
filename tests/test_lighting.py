@@ -128,6 +128,51 @@ class LightingTest(unittest.TestCase):
         self.assertRaises(ValueError, self.scene.add_spot, self.lamp, self.eye, (0., 0., 0.), self.eye, 0., 6.)
         self.assertRaises(ValueError, self.scene.add_ray, self.lamp, self.eye, self.center, self.eye, 0., -1.)
 
+    def test_steady_cache_tracks_inputs_fade_and_cleanup(self):
+        depth = self.scene.depth
+        stage = depth.stages[0]
+        self.scene.add(self.lamp, self.center, self.eye, 0., 'steady')
+        self.scene.render(self.eye, 0.)
+        first = depth.steady
+        self.assertIsNotNone(first)
+        self.scene.render(self.eye, .1)
+        self.assertIs(first, depth.steady)
+        self.scene.render(self.center, .2)
+        self.assertEqual(self.api.values[stage, 'light0'][:3], [0., 0., 0.])
+        self.scene.volume = 0.
+        self.scene.render(self.center, .3)
+        self.assertEqual(self.api.values[stage, 'colors_radius'][2], 0.)
+        peak = self.api.values[stage, 'colors_radius'][0]
+        self.scene.lights[0].exposure = .5
+        self.scene.render(self.center, .4)
+        self.assertLess(self.api.values[stage, 'colors_radius'][0], peak)
+        self.scene.render(self.center, .9)
+        self.assertIsNone(depth.steady)
+        self.assertLess(self.api.values[stage, 'colors_radius'][0], peak / 2.)
+        self.scene.render(self.center, 1.)
+        self.assertFalse(self.api.enabled)
+        self.scene.add(self.lamp, self.center, self.eye, 1., 'steady')
+        self.scene.render(self.eye, 1.)
+        self.scene.clear()
+        self.assertIsNone(depth.steady)
+        self.assertFalse(self.api.enabled)
+
+    def test_reuse_moving_beams_and_expire_once_per_frame(self):
+        self.scene.add_ray(self.lamp, self.center, self.eye, self.eye, 0., owner='source')
+        active = self.scene.lights[0]
+        self.scene.add_point(self.lamp, self.eye, self.eye, 0., owner='temporary')
+        self.scene.add_spot(self.lamp, self.eye, (0., 2., 0.), self.eye, .1, 5., owner='source')
+        self.assertIs(self.scene.lights[0], active)
+        self.scene.render(self.eye, .1)
+        self.assertIsNone(self.scene.depth.steady)
+        self.scene.add_spot(self.lamp, self.eye, (0., 0., 1.), self.eye, 1., 7., owner='source')
+        self.assertEqual(self.scene.lights, [active])
+        self.scene.render(self.eye, 1.)
+        stage = self.scene.depth.stages[0]
+        self.assertEqual(self.api.values[stage, 'light1'], [0., 0., 1., 0.])
+        self.assertEqual(self.api.values[stage, 'light0'][3], -7.)
+        self.assertEqual(self.api.enabled, set([stage]))
+
     def test_daylight_and_max_budget(self):
         self.scene.daylight = lighting.Daylight(self.api, self.api, self.api)
         self.scene.quality(2)

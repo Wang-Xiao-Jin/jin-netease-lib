@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from math import isinf, radians, sin, sqrt, tan
+from math import floor, isinf, radians, sin, sqrt, tan
 
 from jin_netease_lib import space
 from jin_netease_lib.depth_light import MATERIAL, DepthLights, DragonLights
@@ -24,6 +24,14 @@ class Profile(object):
 
 
 BUDGETS = (0, 8, 16)
+
+
+def in_range(position, eye, radius):
+    east = position[0] - eye[0]
+    height = position[1] - eye[1]
+    south = position[2] - eye[2]
+    reach = 32. + radius
+    return east * east + height * height + south * south <= reach * reach
 
 
 def fade(fraction):
@@ -56,12 +64,12 @@ class Daylight(object):
         for light in lights:
             light.exposure = 1.
             if self.sun:
-                cell = space.cell(light.position)
-                column = cell[0], cell[2]
+                east, height, south = light.position
+                column = int(floor(east)), int(floor(south))
                 if column not in self.tops:
                     self.tops[column] = self.blocks.GetTopBlockHeight(column)
                 top = self.tops[column]
-                if top is not None and top <= cell[1]:
+                if top is not None and top <= floor(height):
                     light.exposure -= .6 * self.sun
 
 
@@ -79,10 +87,14 @@ class Beam(object):
         self.inner = 1. - softness
 
     def visible(self, origin, eye):
-        offset = space.subtract(eye, origin)
-        along = max(0., min(self.length, space.dot(offset, self.axis)))
-        delta = space.subtract(offset, space.scale(self.axis, along))
-        return space.dot(delta, delta) <= (32. + self.end) ** 2
+        east, height, south = space.subtract(eye, origin)
+        right, up, forward = self.axis
+        along = max(0., min(self.length, east * right + height * up + south * forward))
+        east -= along * right
+        height -= along * up
+        south -= along * forward
+        reach = 32. + self.end
+        return east * east + height * height + south * south <= reach * reach
 
 
 class Light(object):
@@ -92,8 +104,10 @@ class Light(object):
         self.volume_scale = profile.volume * 100. / VOLUME_PERCENT
         self.exposure = 1.
         self.phase = position[0] * 1.7 + position[2] * 2.3 if profile.flicker else None
+        self.hold = .65 if owner is not None else .25
         if color is None:
             color = profile.color
+        self.tint = color
         self.radius = max(BASE_RADIUS, radius) * self.scale
         self.color = tuple(((color >> shift) & 255) / 255. for shift in (16, 8, 0))
         self.owner = owner
@@ -103,8 +117,9 @@ class Light(object):
 
     def intensity(self, now):
         age = (now - self.updated) / self.duration
-        hold = 0.65 if self.owner is not None else 0.25
-        gain = self.level * self.exposure * fade((age - hold) / (1. - hold))
+        gain = self.level * self.exposure
+        if age > self.hold:
+            gain *= fade((age - self.hold) / (1. - self.hold))
         if self.phase is not None:
             gain *= .94 + .04 * sin(18.7 * now + self.phase) + .02 * sin(31.1 * now - self.phase)
         return gain
@@ -115,7 +130,7 @@ class Light(object):
     def visible(self, eye):
         if self.beam is not None:
             return self.beam.visible(self.position, eye)
-        return space.distance_sq(eye, self.position) <= (32 + self.radius) ** 2
+        return in_range(self.position, eye, self.radius)
 
 
 class Lighting(object):
@@ -126,6 +141,7 @@ class Lighting(object):
         self.daylight = daylight
         self.dragon_writer = dragon_writer
         self.lights = []
+        self.pruned_at = None
         self.emitters = {}
         self.depth = None
         self.on_fallback = None
@@ -177,6 +193,7 @@ class Lighting(object):
         if self.depth is not None:
             self.depth.clear()
         self.lights = []
+        self.pruned_at = None
 
     def active(self):
         return bool(self.lights or self.emitters or (self.depth and self.depth.enabled))
@@ -221,19 +238,28 @@ class Lighting(object):
     def _submit(self, profile, position, eye, now, owner, color, beam):
         if not self.limit or not eye:
             return
+        radius = max(BASE_RADIUS, self.radius) * profile.scale
         if beam is not None:
             visible = beam.visible(position, eye)
         else:
-            visible = space.distance_sq(eye, position) <= (32 + max(BASE_RADIUS, self.radius) * profile.scale) ** 2
+            visible = in_range(position, eye, radius)
         if not visible:
             if owner is not None:
                 self.lights = [light for light in self.lights if light.owner != owner]
             return
-        self.lights = [light for light in self.lights if now - light.updated < light.duration]
+        if now != self.pruned_at:
+            self.lights = [light for light in self.lights if now - light.updated < light.duration]
+            self.pruned_at = now
         for index, light in enumerate(self.lights):
             if owner is not None and light.owner == owner:
-                if light.profile is profile and color is None and light.beam is beam:
+                if (light.profile is profile and (light.beam is None) == (beam is None)
+                        and light.tint == (profile.color if color is None else color)):
                     light.position, light.updated = position, now
+                    light.radius = radius
+                    if beam is not None:
+                        light.beam = beam
+                        if profile.flicker:
+                            light.phase = position[0] * 1.7 + position[2] * 2.3
                 else:
                     self.lights[index] = Light(profile, position, now, owner, self.radius, color, beam)
                     self._trim(eye)
@@ -262,6 +288,7 @@ class Lighting(object):
                 self._extinguish(actor)
         self.lights = [light for light in self.lights if now - light.updated < light.duration
                        and light.visible(eye)]
+        self.pruned_at = now
         if self.depth is not None and self.lights and self.daylight is not None:
             self.daylight.update(self.lights, now)
         if self.depth is not None and not self.depth.render(self.lights, eye, now, self.volume):

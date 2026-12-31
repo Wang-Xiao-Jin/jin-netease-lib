@@ -16,8 +16,9 @@ def stage_names(material=MATERIAL):
 
 
 def vector(light, eye, gain, volume):
-    red, green, blue = (int(63 * channel + 0.5) for channel in light.color)
-    packed = red * 4096 + green * 64 + blue + int(gain * 63 + 0.5) * 262144
+    red, green, blue = light.color
+    packed = (int(red * 63 + .5) * 4096 + int(green * 63 + .5) * 64
+              + int(blue * 63 + .5) + int(gain * 63 + .5) * 262144)
     return space.subtract(light.position, eye) + (light.radius,), float(packed), volume * light.volume_scale
 
 
@@ -34,12 +35,16 @@ def batches(lights, eye, now, volume):
                    (packed, beam.inner, scatter, beam.end)]
     totals = [gain for light, gain in active]
     for index, (light, gain) in enumerate(active):
+        east, height, south = light.position
         for other in range(index):
             neighbor, strength = active[other]
-            radius = min(light.radius, neighbor.radius)
-            delta = space.subtract(light.position, neighbor.position)
-            overlap = 1. - space.dot(delta, delta) / (radius * radius)
-            if overlap > 0.:
+            radius = light.radius if light.radius < neighbor.radius else neighbor.radius
+            horizontal = east - neighbor.position[0]
+            vertical = height - neighbor.position[1]
+            depth = south - neighbor.position[2]
+            squared = horizontal * horizontal + vertical * vertical + depth * depth
+            if squared < radius * radius:
+                overlap = 1. - squared / (radius * radius)
                 weight = overlap * overlap
                 totals[index] += strength * weight
                 totals[other] += gain * weight
@@ -50,11 +55,12 @@ def batches(lights, eye, now, volume):
         gain /= 1. + .9 * max(0., total - 1.)
         vectors.append(vector(light, eye, gain, volume))
     for offset in range(0, len(vectors), CAPACITY):
-        batch = vectors[offset:offset + CAPACITY]
-        padding = CAPACITY - len(batch)
-        colors = tuple(item[1] for item in batch) + (0.,) * padding
-        volumes = tuple(item[2] for item in batch) + (0.,) * padding
-        yield [item[0] for item in batch] + [EMPTY] * padding + [colors + volumes]
+        first, color, scatter = vectors[offset]
+        if offset + 1 < len(vectors):
+            second, tint, density = vectors[offset + 1]
+        else:
+            second, tint, density = EMPTY, 0., 0.
+        yield [first, second, (color, tint, scatter, density)]
 
 
 def dragon_project(version):
@@ -144,6 +150,7 @@ class DepthLights(object):
         self.enabled = set()
         self.values = {}
         self.error = None
+        self.steady = None
 
     def _write(self, name, values):
         if name not in self.enabled:
@@ -165,6 +172,7 @@ class DepthLights(object):
             self.values.pop((name, slot), None)
 
     def clear(self):
+        self.steady = None
         for name in list(self.enabled):
             try:
                 self._disable(name)
@@ -181,12 +189,23 @@ class DepthLights(object):
     def render(self, lights, eye, now, volume):
         used = set()
         try:
+            state = []
+            for light in lights:
+                if light.beam is not None or light.phase is not None or now - light.updated > light.hold * light.duration:
+                    state = None
+                    break
+                state.append((tuple(light.position), light.radius, light.color, light.level,
+                              light.exposure, light.volume_scale))
+            steady = (tuple(eye), volume, state) if state else None
+            if steady is not None and steady == self.steady:
+                return True
             for index, batch in enumerate(batches(lights, eye, now, volume)):
                 name = self.stages[index]
                 self._write(name, batch)
                 used.add(name)
             for name in self.enabled - used:
                 self._disable(name)
+            self.steady = steady
         except Exception as error:
             self.error = str(error)
             self.clear()

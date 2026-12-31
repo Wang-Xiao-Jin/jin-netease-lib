@@ -1,10 +1,15 @@
 import math
-from time import clock
+try:
+    from time import perf_counter as clock
+except ImportError:
+    from time import clock
 from jin_netease_lib.lighting import Daylight, Lighting, Profile
 
 
 class LightBenchmark(object):
     def __init__(self, api, system, material='jin_depth_light'):
+        self.api = api
+        self.flamegraph = None
         self.host = system
         factory = api.GetEngineCompFactory()
         level = api.GetLevelId()
@@ -32,18 +37,32 @@ class LightBenchmark(object):
         self.samples = {}
         self.event = (api.GetEngineNamespace(), api.GetEngineSystemName(), 'GameRenderTickEvent', self, self.tick)
 
-    def start(self):
+    def start(self, flamegraph=None):
         if self.started or self.done or self.scene.depth is None:
             raise RuntimeError('A fresh OpenGL benchmark is required')
-        self.host.ListenForEvent(*self.event)
-        self.started = True
+        if flamegraph is not None:
+            if not flamegraph.endswith('.svg'):
+                raise ValueError('Expected a new .svg filename for the client profiler')
+            if not self.api.StartProfile():
+                raise RuntimeError('Client StartProfile failed')
+            self.flamegraph = flamegraph
+        try:
+            self.host.ListenForEvent(*self.event)
+            self.started = True
+        except Exception:
+            self.close()
+            raise
 
     def close(self):
         if not self.done:
-            self.scene.clear()
-            if self.started:
-                self.host.UnListenForEvent(*self.event)
             self.done = True
+            try:
+                self.scene.clear()
+                if self.started:
+                    self.host.UnListenForEvent(*self.event)
+            finally:
+                if self.flamegraph and not self.api.StopProfile(self.flamegraph):
+                    self.error = self.error or 'Client StopProfile failed'
 
     def tick(self, args=None):
         try:
@@ -120,6 +139,9 @@ class LightBenchmark(object):
     def summary(self):
         if self.error or not self.done:
             raise RuntimeError(self.error or 'Still running')
+        if self.flamegraph:
+            print('Profiled pass: %s. Run without profiling for frame timings.' % self.flamegraph)
+            return
         print('case passes frames fps interval95_ms submit50_ms submit95_ms over25ms')
         for case in sorted(set(entry[0] for entry in self.results)):
             selected = [entry for entry in self.results if entry[0] == case]
