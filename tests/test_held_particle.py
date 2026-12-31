@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import unittest
 
-from jin_netease_lib.held_particle import HeldParticle, camera_point
+from jin_netease_lib.held_particle import HeldParticle, HeldProjection, camera_point
 
 
 class Scene(object):
@@ -58,6 +58,14 @@ class HeldParticleTest(unittest.TestCase):
         self.assertIsNone(self.tip.project(matrix, 180))
         self.assertIsNone(self.tip.project(matrix[:3] + [(1, 2, -1)], 70))
         self.assertRaises(ValueError, HeldParticle, self.scene, 'demo:tip', (0, 0, 0), 0, 0, 70)
+
+    def test_one_shot_projection_has_no_emitter(self):
+        muzzle = HeldProjection((2, -1, 0), 4, 0, 70)
+        self.assertEqual(muzzle.point(self.scene, self.scene), (1.875, 2.9375, 4.25))
+        self.assertEqual(self.scene.bone, 'rightitem')
+        self.scene.matrix = None
+        self.assertIsNone(muzzle.point(self.scene, self.scene))
+        self.assertEqual(self.scene.created, [])
 
     def test_follow_recreate_and_release(self):
         scene = self.scene

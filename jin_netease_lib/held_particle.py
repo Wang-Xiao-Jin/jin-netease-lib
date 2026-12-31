@@ -17,20 +17,17 @@ def camera_point(eye, forward, offset, fallback=None):
     return point
 
 
-class HeldParticle(object):
-    """One native emitter. Call update on visible render frames and clear on exit."""
+class HeldProjection(object):
+    """Project a held locator without creating or retaining any particle effect."""
 
-    def __init__(self, particles, effect, offset, depth, eye_y, hand_fov, bone='rightitem'):
+    def __init__(self, offset, depth, eye_y, hand_fov, bone='rightitem'):
         if depth <= 0 or not 0 < hand_fov < 180 or len(offset) != 3:
             raise ValueError('Expected a positive depth, a hand FOV in (0, 180) and an XYZ offset')
-        self.particles = particles
-        self.effect = effect
         self.offset = tuple(offset)
         self.depth = float(depth)
         self.eye_y = eye_y
         self.hand_scale = self.depth / tan(radians(hand_fov * 0.5))
         self.bone = bone
-        self.emitter = None
 
     def project(self, matrix, fov):
         """Return the camera offset, or None if the bone cannot be projected."""
@@ -44,11 +41,24 @@ class HeldParticle(object):
         scale = self.hand_scale * tan(radians(fov * 0.5)) / z
         return x * scale, (self.eye_y - y) * scale, self.depth
 
-    def update(self, render, camera):
-        """Follow the current pose. Return the live emitter ID or None."""
+    def point(self, render, camera):
+        """Sample the current pose once, e.g. when a projectile leaves the hand."""
         matrix = render.GetQueryableBoneOrientation(self.bone)
         offset = self.project(matrix, camera.GetFov()) if matrix else None
-        point = camera_point(camera.GetPosition(), camera.GetForward(), offset) if offset else None
+        return camera_point(camera.GetPosition(), camera.GetForward(), offset) if offset else None
+
+
+class HeldParticle(HeldProjection):
+    """One native emitter. Call update on visible render frames and clear on exit."""
+
+    def __init__(self, particles, effect, offset, depth, eye_y, hand_fov, bone='rightitem'):
+        HeldProjection.__init__(self, offset, depth, eye_y, hand_fov, bone)
+        self.particles = particles
+        self.effect = effect
+        self.emitter = None
+
+    def update(self, render, camera):
+        point = self.point(render, camera)
         angles = camera.GetCameraRot() if point else None
         if not angles:
             self.clear()

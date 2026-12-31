@@ -27,10 +27,12 @@ class PackageTest(unittest.TestCase):
                     self.assertEqual({path: archive.read(path) for path in archive.namelist()}, runtime_files(ns))
                     archive.extractall(dest)
                 module = (ns + "." if ns else "") + "jin_netease_lib"
-                code = ("from " + module + " import runtime, picking, placement, model, lighting, depth_light, held_particle; "
-                        "from " + module + " import held_item, held_pose, mount_camera; "
+                code = ("import sys; "
+                        "from " + module + " import held_item, held_pose, held_particle, mount_camera; "
+                        "assert not any('" + module + ".' + m in sys.modules for m in ('lighting', 'depth_light')); "
                         "assert mount_camera.space is held_particle.space; "
                         "assert held_particle.space.__name__ == '" + module + ".space'; "
+                        "from " + module + " import runtime, picking, placement, model, lighting, depth_light; "
                         "assert lighting.DepthLights is depth_light.DepthLights")
                 subprocess.check_call([sys.executable, "-E", "-B", "-c", code], cwd=tmp)
 
