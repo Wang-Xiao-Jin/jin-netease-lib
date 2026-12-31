@@ -28,6 +28,22 @@ python tools/package.py jin-netease-lib.zip --namespace my_scripts
 
 将压缩包解压到现有的 `my_scripts/` 下，并把示例的导入前缀改为 `my_scripts.jin_netease_lib`。构建工具会改写内部导入，拒绝覆盖已有压缩包。直接复制源码后只改目录名会留下旧的导入路径。
 
+## 宿主同步工具可复用的 API
+
+在库根目录使用 Python 3。已有同步脚本的项目可直接取得要打包的内容，避免自行拼接导入路径或硬编码后处理阶段数量。
+
+```python
+from pathlib import Path
+from tools.package import runtime_files
+from tools.light_resources import light_bindings, resources
+
+scripts = runtime_files("my_scripts")         # 相对脚本包的路径 → 源码或许可字节
+bindings = light_bindings("my_lamp")          # order、stages、material，供比对和锁定
+assets = resources(Path("base_pack"), "my_lamp")  # 相对资源包的路径 → 合并后的文件字节
+```
+
+这些函数只返回数据。宿主负责记录库提交、检查本地改动和写入目标文件。仅接入物理时只需 `runtime_files`。通用 API 和跨项目缺陷在库中共同维护，具体物品、资源标识、玩法参数和事件映射留给宿主。
+
 ## 客户端动态光照
 
 使用 OpenGL 时，除了脚本包还需把片元着色器、材质和八个后处理阶段装入资源包。先选取**目标客户端同版本**已有完整原生后处理定义和材质的资源包作为基底；宿主已有其他后处理时先合并它们。以下命令从基底读取，不修改原文件，输出独立 ZIP：

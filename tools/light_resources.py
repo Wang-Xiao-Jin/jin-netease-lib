@@ -3,8 +3,13 @@ import argparse
 import json
 import re
 import sys
+from copy import deepcopy
 from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED, ZipInfo
+
+if __package__:
+    from .package import write_archive
+else:
+    from package import write_archive
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -20,9 +25,22 @@ def encode(data):
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def resources(base, material=depth_light.MATERIAL):
+def light_bindings(material=depth_light.MATERIAL):
+    """Return this light's material and ordered stages for host sync and lock checks."""
     if not re.fullmatch("[a-z][a-z0-9_]*", material):
         raise ValueError("Expected a lowercase material identifier")
+    source = ROOT / "resources"
+    definition = json.loads((source / "material.json").read_text(encoding="utf-8"))
+    definition["fragmentShader"] = "shaders/" + material + ".fragment"
+    template = json.loads((source / "stage.json").read_text(encoding="utf-8"))
+    template["pass_array"][0]["material"] = material
+    order = list(depth_light.stage_names(material))
+    stages = [dict(deepcopy(template), name=name) for name in order]
+    return {"order": order, "stages": stages, "material": definition}
+
+
+def resources(base, material=depth_light.MATERIAL):
+    bindings = light_bindings(material)
     stack = json.loads((base / STACK).read_text(encoding="utf-8-sig"))
     definitions = json.loads((base / MATERIALS).read_text(encoding="utf-8-sig"))
     order, passes = stack["render_order"], stack["process_array"]
@@ -40,16 +58,13 @@ def resources(base, material=depth_light.MATERIAL):
     data = (source / "jin_depth_light.fragment").read_bytes()
     if (base / shader).exists() and (base / shader).read_bytes() != data:
         raise ValueError("Shader conflict: " + shader)
-    definition = json.loads((source / "material.json").read_text(encoding="utf-8"))
-    definition["fragmentShader"] = "shaders/" + material + ".fragment"
+    definition = bindings["material"]
     if material in definitions and definitions[material] != definition:
         raise ValueError("Material conflict: " + material)
     definitions[material] = definition
-    template = json.loads((source / "stage.json").read_text(encoding="utf-8"))
-    template["pass_array"][0]["material"] = material
     existing = {stage["name"]: stage for stage in passes}
-    for name in depth_light.stage_names(material):
-        stage = dict(template, name=name)
+    for stage in bindings["stages"]:
+        name = stage["name"]
         if name in order or name in existing:
             if name not in order or existing.get(name) != stage:
                 raise ValueError("Stage conflict: " + name)
@@ -60,10 +75,7 @@ def resources(base, material=depth_light.MATERIAL):
 
 
 def build(base, output, material=depth_light.MATERIAL):
-    files = resources(base, material)
-    with ZipFile(output, "x") as archive:
-        for path, content in sorted(files.items()):
-            archive.writestr(ZipInfo(path), content, compress_type=ZIP_DEFLATED)
+    write_archive(output, resources(base, material))
 
 
 if __name__ == "__main__":

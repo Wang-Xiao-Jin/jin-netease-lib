@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from zipfile import ZipFile
 
-from package import build
+from package import build, runtime_files
 import light_resources
 
 
@@ -24,6 +24,7 @@ class PackageTest(unittest.TestCase):
                     (dest / "__init__.py").touch()
                 with ZipFile(target) as archive:
                     self.assertIn("jin_netease_lib/LICENSE", archive.namelist())
+                    self.assertEqual({path: archive.read(path) for path in archive.namelist()}, runtime_files(ns))
                     archive.extractall(dest)
                 module = (ns + "." if ns else "") + "jin_netease_lib"
                 code = ("from " + module + " import runtime, picking, placement, model, lighting, depth_light; "
@@ -32,6 +33,15 @@ class PackageTest(unittest.TestCase):
 
     def test_invalid_namespace(self):
         self.assertRaises(ValueError, build, None, "../outside")
+
+    def test_bindings_are_independent_and_follow_runtime_order(self):
+        bindings = light_resources.light_bindings("demo_light")
+        order = list(light_resources.depth_light.stage_names("demo_light"))
+        self.assertEqual(bindings["order"], order)
+        self.assertEqual([stage["name"] for stage in bindings["stages"]], order)
+        first, second = bindings["stages"][:2]
+        first["pass_array"][0]["material"] = "override"
+        self.assertEqual(second["pass_array"][0]["material"], "demo_light")
 
     def test_light_pack_preserves_host_and_rejects_missing_stages(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,6 +61,10 @@ class PackageTest(unittest.TestCase):
                 config = json.loads(archive.read(light_resources.STACK))
                 definitions = json.loads(archive.read(light_resources.MATERIALS))
             self.assertIn('existing', definitions)
+            bindings = light_resources.light_bindings('demo_light')
+            self.assertEqual(definitions['demo_light'], bindings['material'])
+            self.assertEqual(config['render_order'][len(order):], bindings['order'])
+            self.assertEqual(config['process_array'][len(stages):], bindings['stages'])
             self.assertEqual(definitions['demo_light']['fragmentShader'], 'shaders/demo_light.fragment')
             self.assertEqual(config['render_order'][:len(order)], order)
             self.assertEqual(config['process_array'][:len(order)], stages)
