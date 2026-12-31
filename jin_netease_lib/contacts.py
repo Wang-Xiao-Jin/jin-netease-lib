@@ -96,6 +96,11 @@ def manifold(a, b, normal, offset=ZERO):
     return (point,)
 
 
+def use_patch(options):
+    return (options['support_polygon'] and options['manifold'] and options['contact_torque']
+            and options['gravity_enabled'] and not any(options['lock_rotation']))
+
+
 def reaction_arm(points, pivot):
     """Horizontal lever from the mass centre to the closest load-bearing point."""
     vertices = sorted(set((p[0]-pivot[0], p[2]-pivot[2]) for p in points))
@@ -136,16 +141,16 @@ def bearing_patch(boxes, pivot, contacts):
     if len(boxes) != 1 or isinstance(boxes[0], placement.HullBox):
         return None
     box = boxes[0]
-    if max(abs(a[1]) for a in box.axes) < .99998:
+    if max(abs(a[1]) for a in box.axes) < .70:
         return None
     points, bases = [], []
-    for other, parts in contacts:
+    for other, parts, offset in contacts:
         if len(parts) != 1:
             return None
         part = parts[0]
         if isinstance(part, placement.HullBox) or max(abs(a[1]) for a in part.axes) < .99998:
             return None
-        face = manifold(box, part, placement.UP)
+        face = manifold(box, part, placement.UP, offset)
         if len(face) < 3:
             return None
         points.extend(face)
@@ -200,9 +205,9 @@ def patch_center(boxes, others, travel, hit, multiple):
     return tuple(sum(values) / float(len(parts)) for values in zip(*parts))
 
 
-def turn_envelope(boxes, pivot, turn):
+def turn_envelope(boxes, pivot, turn, limits=None):
     """Bound all orientations between zero and turn without sampling."""
-    low, high = bounds(boxes)
+    low, high = limits or bounds(boxes)
     if turn == ZERO:
         return low, high
     # The projection of every point's velocity on axis i is at most
@@ -321,6 +326,14 @@ class Neighbors(object):
         self.envelopes.pop(body.actor, None)
         self.horizontal.pop(body.actor, None)
         return boxes
+
+    def limits(self, actor, boxes):
+        cached = self.poses.get(actor)
+        if not cached or cached[2] is not boxes:
+            return bounds(boxes)
+        if actor not in self.envelopes:
+            self.envelopes[actor] = bounds(boxes)
+        return self.envelopes[actor]
 
     def remember_motion(self, actor, boxes, speed):
         # Only reuse an envelope for the exact sampled pose. Horizontal
@@ -442,7 +455,7 @@ class Neighbors(object):
         if prune and len(actors) >= 8:
             pivot = center_of(self.policy.shapes[body.kind], boxes[0])
             spin = self.spins.get(body.actor, ZERO)
-            moving = turn_envelope(boxes, pivot, space.scale(spin, self.step))
+            moving = turn_envelope(boxes, pivot, space.scale(spin, self.step), self.limits(body.actor, boxes))
             planar = planar_bounds(moving, velocity, self.step)
         for actor in actors:
             if planar:
@@ -479,7 +492,7 @@ class Neighbors(object):
                 if moving is None:
                     pivot = center_of(self.policy.shapes[body.kind], boxes[0])
                     spin = self.spins.get(body.actor, ZERO)
-                    moving = turn_envelope(boxes, pivot, space.scale(spin, self.step))
+                    moving = turn_envelope(boxes, pivot, space.scale(spin, self.step), self.limits(body.actor, boxes))
                 # Each Frame owns its cache. A response can invalidate a
                 # velocity but cannot change the sampled pose mid-step.
                 if actor not in self.envelopes:
@@ -525,11 +538,21 @@ class Neighbors(object):
                     speed_limit = min(3., hit[2] * 0.6 / self.step)
                     self.separating.setdefault(body.actor, []).append((hit[1], speed_limit))
                     self.separating.setdefault(actor, []).append((space.scale(hit[1], -1), speed_limit))
-            if base is not None and hit[1][1] > 0.999 and not self.policy.active(body):
+            patch_enabled = use_patch(body.options)
+            bearing = hit[1][1] > .999
+            if (base is not None and patch_enabled and .7 < hit[1][1] <= .999 and
+                    len(boxes) == len(others) == 1 and velocity[1] <= base[1] and
+                    not self.policy.active(body)):
+                # On a ledge, SAT returns the normal of the tilting underside.
+                # Only accept it if the horizontal top actually carries an edge.
+                pivot = center_of(self.policy.shapes[body.kind], boxes[0])
+                test = bearing_patch(boxes, pivot, [(other, others, space.scale(relative, hit[0]))])
+                bearing = test is not None and test[0] != ZERO
+            if base is not None and bearing and not self.policy.active(body):
                 if support is None or hit[0] < support[0][0]:
                     support = hit, other, base
-                if body.options['support_polygon'] and body.options['manifold'] and hit[0] <= .025:
-                    candidates.append((other, others))
+                if patch_enabled:
+                    candidates.append((other, others, space.scale(relative, hit[0]), hit[0]))
                 continue
             velocity = self.respond(body, boxes, velocity, other, others, speed, hit, amount, fixed)
             # Both linear and angular velocities may have changed.
@@ -537,7 +560,8 @@ class Neighbors(object):
             self.horizontal.pop(body.actor, None)
         if candidates:
             pivot = center_of(self.policy.shapes[body.kind], boxes[0])
-            patch = bearing_patch(boxes, pivot, candidates)
+            patch = bearing_patch(boxes, pivot, [(b, parts, move) for b, parts, move, t in candidates
+                                                 if t <= support[0][0] + .025])
             if patch:
                 self.bearings[body.actor] = patch
         return velocity, support

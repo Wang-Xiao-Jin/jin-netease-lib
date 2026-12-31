@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Use selectable sensors for resting props, with support and approach checks."""
 from itertools import product
+from jin_netease_lib.contacts import use_patch
 from jin_netease_lib.settings import BOTH, A_ONLY
 
 from jin_netease_lib import geometry as placement, space
@@ -99,7 +100,7 @@ class Resting(object):
         body.supporters = ()
         body.support_epoch = self.policy.settings.epoch
         options = self.policy.settings.resolve(body)
-        body.patch_enabled = options['support_polygon'] and options['manifold']
+        body.patch_enabled = use_patch(options)
         body.origin = foot
         self.policy.parked(self.world, body, rotation)
         body.buckets = tuple((body.dimension, cell) for cell in cells(low, high))
@@ -136,7 +137,7 @@ class Resting(object):
                 supported = cfg.rule(body, 'block', A_ONLY)[0] == A_ONLY
             else:
                 opts = cfg.resolve(body)
-                enabled = opts['support_polygon'] and opts['manifold']
+                enabled = use_patch(opts)
                 supported = (enabled == body.patch_enabled and all(
                     cfg.rule(body, cfg.layer(b), BOTH)[0] in (BOTH, A_ONLY) for b in supports))
             if not supported:

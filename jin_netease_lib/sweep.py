@@ -273,7 +273,7 @@ class Terrain(object):
                           if box.center[1] + box.half[1] > floor + placement.EPSILON)
         return spin_limit(boxes, obstacles, pivot, travel, turn, radius * sqrt(space.dot(turn, turn)), self.angular_ccd)
 
-    def contacts(self, boxes, pivot, travel, turn, flight=False):
+    def contacts(self, boxes, pivot, travel, turn, flight=False, limits=None):
         self.flat_clear = False
         angle = sqrt(space.dot(turn, turn))
         if len(boxes) == 1 and boxes[0].center == pivot:
@@ -282,7 +282,7 @@ class Terrain(object):
             radius = max(sqrt(sum((abs(space.dot(space.subtract(box.center, pivot), axis)) + half) ** 2
                                   for axis, half in zip(box.axes, box.half))) for box in boxes)
         arc = angle * radius
-        limits = bounds(boxes)
+        limits = limits or bounds(boxes)
         region = rotation_bounds(limits, pivot, turn, radius)
         if flight:
             region = space.add(region[0], (0, -1, 0)), region[1]

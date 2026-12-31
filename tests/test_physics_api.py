@@ -522,6 +522,40 @@ class ApiTest(unittest.TestCase):
         terrain.contacts((box,),box.center,(.1,-.1,0.),(0.,.12,0.))
         self.assertFalse(terrain.flat_clear)
 
+    def test_free_edge_rotates_out_instead_of_rocking_over_the_same_point(self):
+        from math import sin, cos
+        from jin_netease_lib import space
+        self.scene.solid.add((0,0,0))
+        b = self.create('base',(.17,1.,.5))
+        self.world.rest.park(b,b.phys.pos,b.phys.rotation)
+        upper = self.create('upper',(.5,2.,.5))
+        a = upper.phys
+        angle = 0.
+        center = (.5,2.5,.5)
+        for _ in range(10):
+            self.world.before_step(STEP)
+            a.velocity = space.add(a.velocity,(0.,-1.2,0.))
+            center = space.add(center,space.scale(a.velocity,.05))
+            angle += a.spin[2]*.05
+            a.rotation = (0.,0.,sin(angle*.5),cos(angle*.5))
+            a.pos = space.subtract(center,space.rotate((0.,.5,0.),a.rotation))
+            self.world.after_step(STEP)
+        self.assertGreater(center[0], .65)
+        self.assertLess(angle, -.2)
+        self.assertLess(center[1], 2.48)
+        self.assertFalse(upper.parked)
+
+    def test_group_contact_recovers_a_shallow_buried_corner(self):
+        from jin_netease_lib import geometry as g, sweep
+        from jin_netease_lib.step import floor_points
+        self.scene.solid.add((0,0,0))
+        terrain = sweep.Terrain(self.scene, 0)
+        def sample(depth):
+            box = g.Box((.5,1.5-depth,.5),(.25,.5,.25),g.WORLD_AXES)
+            return list(floor_points(terrain,(box,)))
+        self.assertEqual(len(sample(.068)),4)
+        self.assertEqual(len(sample(.3)),0)
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

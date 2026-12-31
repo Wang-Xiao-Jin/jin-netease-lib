@@ -52,9 +52,9 @@ def floor_points(terrain, boxes):
             if point[1] > low + .12:
                 continue
             start = space.add(point, (0., -.09, 0.))
-            for floor in terrain.candidates((start, space.add(point, (0., .06, 0.))), ZERO):
+            for floor in terrain.candidates((start, space.add(point, (0., .18, 0.))), ZERO):
                 gap = point[1] - floor.center[1] - floor.half[1]
-                if (-.06 <= gap <= .09 and
+                if (-.18 <= gap <= .09 and
                         all(abs(point[k] - floor.center[k]) <= floor.half[k] for k in (0, 2))):
                     yield point, gap
 
@@ -302,19 +302,41 @@ class Frame(object):
             # normal speed, including gravity, instead of sharing it by mass.
             lift = min(3.0, max(0.0, depth) * 0.6 / self.step)
             relative = space.add(relative, (0, closing * (1.0 - fraction) + lift, 0))
-            if fraction <= 0.025:
+            edge = self.neighbors.bearings.get(body.actor, (ZERO, ()))[0]
+            if fraction <= 0.025 and edge == ZERO:
                 relative = slide(relative, placement.UP, closing, friction, separating, static)
             velocity = space.add(speed, relative)
             bearing = True
             if closing * fraction > 0:
                 self.impacts.setdefault(body, []).append((placement.UP, speed[1]))
+            if edge != ZERO:
+                # No floor exists under the hanging part. Apply friction at
+                # the supporting edge, not at the COM or the free low corner.
+                box = boxes[0]
+                y = min(axis[1]*(-half if axis[1] > 0 else half)
+                        for axis, half in zip(box.axes, box.half))
+                arm = edge[0], y, edge[2]
+                inertia = self.policy.shapes[body.kind].radius**2 / 3. + space.dot(arm, arm)
+                target = space.scale(space.cross(arm, placement.UP),
+                                     self.policy.gravity*self.step*(1. - support[0][0]) / inertia)
+                spin = space.add(spin, target)
+                contact = space.cross(spin, arm)
+                slip = space.add(space.subtract(velocity, speed), contact)
+                corrected = slide(slip, placement.UP, max(0., -self.gravity[1]),
+                                  friction, separating, static)
+                movement = space.add(speed, space.subtract(corrected, contact))
+                # Roll about the supported edge, allowing the centre to drop.
+                velocity = movement[0], velocity[1] - contact[1], movement[2]
+                bearing = False
+                self.neighbors.bearings.pop(body.actor, None)
         if self.settings.rule(body, 'block', A_ONLY)[0] != A_ONLY:
             hits, turn = (), 1.
         else:
             self.terrain.fast_sweep = opts["fast_sweep"]
             self.terrain.angular_ccd = opts["angular_ccd"]
             hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
-                                           space.scale(spin, self.step), flight=propelled)
+                                               space.scale(spin, self.step), flight=propelled,
+                                               limits=self.neighbors.limits(body.actor, boxes))
             flat_clear = self.terrain.flat_clear
         if hits and propelled:
             self.policy.terrain_hit(self.world, body)
