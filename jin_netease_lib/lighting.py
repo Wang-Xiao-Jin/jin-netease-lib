@@ -10,9 +10,10 @@ VOLUME_PERCENT = 25
 
 
 class PixelGrid(object):
+    DEFAULT_PIXELS = 32
     RESOLUTIONS = (2, 4, 8, 16, 32, 64, 128)
 
-    def __init__(self, pixels=16, sizing='per_block', anchor='world', smooth=False):
+    def __init__(self, pixels=DEFAULT_PIXELS, sizing='per_block', anchor='world', smooth=False):
         if pixels not in self.RESOLUTIONS or sizing not in ('per_block', 'fixed'):
             raise ValueError('Expected 2..128 pixels in powers of two and per_block or fixed sizing')
         if anchor not in ('world', 'light') or not isinstance(smooth, bool):
@@ -188,7 +189,7 @@ class Lighting(object):
         self.volume = VOLUME_PERCENT / 100.
         self.grid = None
 
-    def set_pixel_grid(self, pixels=16, sizing='per_block', anchor='world', smooth=False):
+    def set_pixel_grid(self, pixels=PixelGrid.DEFAULT_PIXELS, sizing='per_block', anchor='world', smooth=False):
         self.grid = None if pixels == 0 else PixelGrid(pixels, sizing, anchor, smooth)
 
     def select_backend(self, backend, sdk_version=SHADER_SDK_VERSION):

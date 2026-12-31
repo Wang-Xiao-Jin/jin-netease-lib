@@ -128,6 +128,16 @@ class LightingTest(unittest.TestCase):
         self.assertRaises(ValueError, self.scene.add_spot, self.lamp, self.eye, (0., 0., 0.), self.eye, 0., 6.)
         self.assertRaises(ValueError, self.scene.add_ray, self.lamp, self.eye, self.center, self.eye, 0., -1.)
 
+    def test_default_grid_uses_32_pixels_per_block(self):
+        self.assertEqual(lighting.PixelGrid().pixels, 32)
+        self.scene.set_pixel_grid()
+        self.assertEqual((self.scene.grid.pixels, self.scene.grid.sizing, self.scene.grid.anchor),
+                         (32, 'per_block', 'world'))
+        self.scene.add_point(self.lamp, self.center, self.eye, 0., 'grid')
+        self.scene.render(self.eye, 0.)
+        stage = self.scene.depth.stages[0]
+        self.assertEqual(int(self.api.values[stage, 'colors_radius'][2]) >> 18, 42)
+
     def test_grid_alignment_resolution_and_smoothing(self):
         stage = self.scene.depth.stages[0]
         center = (10.03125, -.03125, 3.)

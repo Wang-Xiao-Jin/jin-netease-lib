@@ -102,10 +102,10 @@ def frame(eye, now, center, start, hit, forward):
 
 ### 像素光与连续光
 
-默认连续光。以下配置任选一行，不要每帧重复设置。更改场景设置后，下一帧生效。
+未启用像素化时使用连续光。调用 `scene.set_pixel_grid()` 或创建 `PixelGrid()` 时，默认对齐世界网格，每格 32 像素。以下配置任选一行，不要每帧重复设置。更改场景设置后，下一帧生效。
 
 ```python
-scene.set_pixel_grid(16, sizing='per_block', anchor='world', smooth=False)
+scene.set_pixel_grid(32, sizing='per_block', anchor='world', smooth=False)
 scene.set_pixel_grid(16, sizing='fixed', anchor='light', smooth=True)
 scene.set_pixel_grid(0)
 ```
