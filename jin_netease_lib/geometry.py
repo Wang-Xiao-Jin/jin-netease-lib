@@ -41,7 +41,14 @@ class Box(object):
         self.axes = axes
 
     def radius(self, direction):
-        return sum(abs(space.dot(axis, direction)) * size for axis, size in zip(self.axes, self.half))
+        a, b, c = self.axes
+        u, v, w = self.half
+        if self.axes is WORLD_AXES:
+            return abs(direction[0])*u + abs(direction[1])*v + abs(direction[2])*w
+        x, y, z = direction
+        return (abs(a[0]*x + a[1]*y + a[2]*z)*u
+                + abs(b[0]*x + b[1]*y + b[2]*z)*v
+                + abs(c[0]*x + c[1]*y + c[2]*z)*w)
 
     def overlaps_box(self, center, extent, axes):
         gap = space.subtract(center, self.center)

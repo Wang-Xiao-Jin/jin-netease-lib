@@ -72,10 +72,18 @@ def rotated(boxes, pivot, travel, turn, fraction):
 
 
 def bounds(boxes):
+    # A single projection serves both extremes. Never reuse a previous pose.
     lower, upper = [], []
+    first = boxes[0]
     for index, axis in enumerate(placement.WORLD_AXES):
-        lower.append(min(box.center[index] - box.radius(axis) for box in boxes))
-        upper.append(max(box.center[index] + box.radius(axis) for box in boxes))
+        r = first.radius(axis)
+        low, high = first.center[index] - r, first.center[index] + r
+        for box in boxes[1:]:
+            r = box.radius(axis)
+            low = min(low, box.center[index] - r)
+            high = max(high, box.center[index] + r)
+        lower.append(low)
+        upper.append(high)
     return tuple(lower), tuple(upper)
 
 
@@ -97,6 +105,7 @@ class Terrain(object):
         self.blocks = blocks
         self.dimension = dimension
         self.cache = {}
+        self.fast_sweep = True
 
     def candidates(self, limits, travel):
         lower, upper = limits
@@ -156,6 +165,9 @@ class Terrain(object):
         hits = []
         limited = travel
         for unused in range(3):
+            # A stationary sweep can never close along a separating normal.
+            if self.fast_sweep and limited == ZERO:
+                break
             hit = _crossing(boxes, obstacles, axes, limited)
             if not hit:
                 break

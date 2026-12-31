@@ -284,6 +284,7 @@ class Frame(object):
         if self.settings.rule(body, 'block', A_ONLY)[0] != A_ONLY:
             hits, turn = (), 1.
         else:
+            self.terrain.fast_sweep = opts["fast_sweep"]
             hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
                                            space.scale(spin, self.step), flight=propelled)
         if hits and propelled:

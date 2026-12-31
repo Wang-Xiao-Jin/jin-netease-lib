@@ -144,6 +144,36 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(a.phys.spin, (0., 0., 0.))
         self.assertTrue(hasattr(b.phys, 'force'))
 
+    def test_projection_and_compound_bounds_match_reference(self):
+        from jin_netease_lib import geometry as g, sweep, space
+        from random import Random
+        random = Random(105)
+        def vec():
+            return tuple(random.uniform(-2., 2.) for i in range(3))
+        for i in range(80):
+            axes = (vec(), vec(), vec()) if i else g.WORLD_AXES
+            boxes = [g.Box(vec(), tuple(map(abs, vec())), axes) for j in range(1+i%3)]
+            low, high = sweep.bounds(boxes)
+            for k, axis in enumerate(g.WORLD_AXES + (vec(),)):
+                radii = [sum(abs(space.dot(a, axis))*s for a, s in zip(b.axes, b.half)) for b in boxes]
+                for b, r in zip(boxes, radii):
+                    self.assertAlmostEqual(b.radius(axis), r, places=12)
+                if k < 3:
+                    self.assertAlmostEqual(low[k], min(b.center[k]-r for b, r in zip(boxes, radii)), places=12)
+                    self.assertAlmostEqual(high[k], max(b.center[k]+r for b, r in zip(boxes, radii)), places=12)
+
+    def test_fast_sweep_retains_rotation_and_floor_contacts(self):
+        from jin_netease_lib import geometry as g, sweep
+        self.scene.solid.add((0, 0, 0))
+        terrain = sweep.Terrain(self.scene, 0)
+        box = g.Box((.5, 1.21, .5), (.45, .2, .4))
+        for move in (sweep.ZERO, (0., -.2, 0.), (.1, -.2, .3)):
+            for turn in (sweep.ZERO, (.3, 0., 0.)):
+                terrain.fast_sweep = False
+                expected = terrain.contacts((box,), box.center, move, turn)
+                terrain.fast_sweep = True
+                self.assertEqual(expected, terrain.contacts((box,), box.center, move, turn))
+
     def test_joint_support_balances_contacts_without_pinning_a_free_edge(self):
         from jin_netease_lib.step import fixed_groups, support_motion
         groups = list(fixed_groups([(1, 2), (2, 3), (3, 1)]))
