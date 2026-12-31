@@ -66,6 +66,10 @@ class Policy(object):
     def propelled(self, body):
         return False
 
+    def fixed_pairs(self, world):
+        return ((j.body.actor, j.parent.actor) for j in getattr(world, 'joints', ())
+                if j.key is not None and j.parent and j.mode == 'fixed')
+
     def ignore_actor(self, body):
         return None
 

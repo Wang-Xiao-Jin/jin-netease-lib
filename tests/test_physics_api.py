@@ -144,6 +144,20 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(a.phys.spin, (0., 0., 0.))
         self.assertTrue(hasattr(b.phys, 'force'))
 
+    def test_joint_support_balances_contacts_without_pinning_a_free_edge(self):
+        from jin_netease_lib.step import fixed_groups, support_motion
+        groups = list(fixed_groups([(1, 2), (2, 3), (3, 1)]))
+        self.assertEqual([set(a) for a in groups], [set([1, 2, 3])])
+        contacts = [((x, 0., z), .001) for x in (-.5, .5) for z in (-.3, .3)]
+        result = support_motion(contacts, (0., .5, 0.), .2, -1., .08, -.12, .05)
+        for component in result:
+            self.assertAlmostEqual(component, 0., places=4)
+        self.assertLess(support_motion(contacts, (.9, .5, 0.), .2, -1., 0., 0., .05)[2], 0.)
+        body = self.create()
+        body.configure(joint_support=False)
+        self.tick()
+        self.assertFalse(body.options['joint_support'])
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

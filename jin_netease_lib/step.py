@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from math import sqrt
+from itertools import product
 from jin_netease_lib.settings import A_ONLY
 
 from jin_netease_lib import geometry as placement, space
@@ -23,6 +24,59 @@ def slide(velocity, normal, pressure, friction, separating=()):
     return space.subtract(velocity, space.scale(tangent, braking))
 
 
+def fixed_groups(edges):
+    graph = {}
+    for a, b in edges:
+        graph.setdefault(a, set()).add(b)
+        graph.setdefault(b, set()).add(a)
+    while graph:
+        todo = [next(iter(graph))]
+        group = []
+        while todo:
+            key = todo.pop()
+            if key in graph:
+                group.append(key)
+                todo.extend(graph.pop(key))
+        yield group
+
+
+def floor_points(terrain, boxes):
+    # Preserve gaps at ledges. Only real floor under a corner can carry it.
+    for box in boxes:
+        low = box.center[1] - box.radius(placement.UP)
+        for signs in product((-1., 1.), repeat=3):
+            point = box.center
+            for axis, extent, sign in zip(box.axes, box.half, signs):
+                point = space.add(point, space.scale(axis, extent * sign))
+            if point[1] > low + .12:
+                continue
+            start = space.add(point, (0., -.09, 0.))
+            for floor in terrain.candidates((start, space.add(point, (0., .06, 0.))), ZERO):
+                gap = point[1] - floor.center[1] - floor.half[1]
+                if (-.06 <= gap <= .09 and
+                        all(abs(point[k] - floor.center[k]) <= floor.half[k] for k in (0, 2))):
+                    yield point, gap
+
+
+def support_motion(points, center, inertia, velocity, wx, wz, step):
+    # Solve non-negative corner impulses on the assembly. Allow a free
+    # edge to tip. The three unknowns are vertical speed, pitch and roll.
+    rows = []
+    for point, gap in points:
+        x, z = point[0] - center[0], point[2] - center[2]
+        target = (placement.EPSILON - gap) / step
+        rows.append((-z, x, min(.45, target), 1. / (1. + (x*x + z*z) / inertia)))
+    impulses = [0.] * len(rows)
+    for unused in range(12):
+        for i, (a, b, target, weight) in enumerate(rows):
+            impulse = max(-impulses[i], (target - velocity - a*wx - b*wz) * weight)
+            impulses[i] += impulse
+            velocity += impulse
+            wx += impulse * a / inertia
+            wz += impulse * b / inertia
+    return velocity, wx, wz
+
+
 class Frame(object):
     def __init__(self, world, dimension, step, policy, rest=None):
         self.policy = policy
@@ -39,6 +93,8 @@ class Frame(object):
         self.terrain = Terrain(world.blocks, dimension)
         self.neighbors = Neighbors(world, dimension, step, policy)
         self.impacts = {}
+        self.coupled = {}
+        self.grouped = set()
 
     def simulate(self, bodies, throws):
         if self.step <= 0:
@@ -61,12 +117,49 @@ class Frame(object):
                 active.append((height, body, foot, rotation))
         if self.stats is not None:
             self.stats.update(active=len(active), parked=len(parked))
+        groups = list(fixed_groups(self.policy.fixed_pairs(self.world)))
+        self.grouped = set(key for group in groups for key in group)
         for height, body, foot, rotation in sorted(active, key=lambda item: item[0]):
             self.advance(body, throws, foot, rotation)
         # A hit re-enables gravity immediately. Process the parked set last
         # so newly awake bodies get their floor constraint in this same step.
         for body in parked:
             self.advance(body, throws)
+        for group in groups:
+            self.support_group(group)
+
+    def support_group(self, group):
+        if not all(key in self.coupled for key in group):
+            return
+        members = [self.coupled[key] for key in group]
+        points = []
+        mass = 0.
+        moment = momentum = ZERO
+        vertical = 0.
+        for body, boxes, pivot, speed, spin in members:
+            weight = body.phys.GetMass()
+            if not weight or weight <= 0:
+                return
+            mass += weight
+            moment = space.add(moment, space.scale(pivot, weight))
+            momentum = space.add(momentum, space.scale(spin, weight))
+            vertical += speed[1] * weight
+            points.extend(floor_points(self.terrain, boxes))
+        if not points:
+            return
+        center = space.scale(moment, 1. / mass)
+        spin = space.scale(momentum, .94 / mass)
+        inertia = sum(body.phys.GetMass() * (self.policy.shapes[body.kind].radius ** 2 / 3.
+                      + space.distance_sq(pivot, center)) for body, boxes, pivot, v, s in members) / mass
+        vy, wx, wz = support_motion(points, center, inertia, vertical / mass, spin[0], spin[2], self.step)
+        for body, boxes, pivot, speed, spin in members:
+            phys = body.phys
+            linear = phys.GetLinearVelocity()
+            angular = phys.GetAngularVelocity()
+            up = vy + wz * (pivot[0] - center[0]) - wx * (pivot[2] - center[2])
+            phys.SetLinearVelocity((linear[0], up - self.gravity[1], linear[2]))
+            phys.SetAngularVelocity((wx, angular[1], wz))
+            self.impacts[body] = [hit for hit in self.impacts.get(body, ()) if hit[0][1] < .999]
 
     def advance(self, body, throws, foot=None, rotation=None):
         # A paused PhysX update cannot consume a queued blast or launch.
@@ -129,7 +222,7 @@ class Frame(object):
             half = tuple(box.radius(axis) for axis in placement.WORLD_AXES)
             arc = min(radius * 2, sqrt(space.dot(spin, spin)) * radius * self.step)
             self.rest.moving(body, pivot, half, space.scale(forecast, self.step), arc, base)
-        if (options['sleep'] and not release and not link and not self.policy.active(body) and body.rest is not None
+        if (actor not in self.grouped and options['sleep'] and not release and not link and not self.policy.active(body) and body.rest is not None
                 and not body.restoring and pending == ZERO and moving == forecast
                 and space.dot(velocity, velocity) < 0.32 ** 2 and space.dot(spin, spin) < 0.65 ** 2):
             if body.rest.settled(body, foot, rotation, base):
@@ -137,6 +230,13 @@ class Frame(object):
         else:
             body.rest_sample = None
         incoming_spin = self.neighbors.spins.pop(actor, spin)
+        if (actor in self.grouped and options['joint_support'] and not release and not host
+                and options['gravity_enabled'] and not self.policy.active(body)
+                and not any(options['lock_translation']) and not any(options['lock_rotation'])
+                and pending == ZERO and not support and moving == forecast and spin == incoming_spin
+                and self.settings.rule(body, 'block', A_ONLY)[0] == A_ONLY
+                and space.dot(velocity, velocity) < .8 ** 2 and space.dot(spin, spin) < 1.6 ** 2):
+            self.coupled[actor] = body, boxes, pivot, moving, spin
         corrected, angular = ((moving, incoming_spin) if host else
                               self.limit(body, boxes, pivot, moving, incoming_spin, support))
         if any(options['lock_translation']):

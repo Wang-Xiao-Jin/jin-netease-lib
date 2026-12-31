@@ -9,7 +9,7 @@ REVERSE = (IGNORE, SENSOR, B_ONLY, A_ONLY, BOTH)
 
 DEFAULTS = dict(query_mask=15, action_feedback=True, placement_adjust=True,
                 gravity_enabled=True, sleep=True, diagnostics=False,
-                external_torque=True, contact_torque=True, manifold=True,
+                external_torque=True, contact_torque=True, manifold=True, joint_support=True,
                 dynamic_friction=None, static_friction=None, restitution=None,
                 lock_rotation=(False,) * 3, lock_translation=(False,) * 3)
 
