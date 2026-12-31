@@ -88,6 +88,11 @@ void main() {
             assert abs(sample(None) - (1. - math.exp(-0.25))) < 1e-4
             assert renderer.render([light], (0., 0., 0.), 0., 0.)
             assert abs(sample(11.) - .75) < 1e-4
+    camera.yaw = 0.
+    light.position = (0., 0., -2.)
+    light.beam = lighting.Beam((0., 0., -1.), 8., 0., 3., .4)
+    assert renderer.render([light], (0., 0., 0.), 0., .25)
+    assert sample(1.) == 0. and sample(None) > 0. and sample(4.) > .5
     renderer.clear()
     assert sample(10.) == 0.
     print('JinLight311: depth, reversed depth, rotation, volume, cleanup passed')
@@ -161,6 +166,10 @@ def check(context, version):
     light.position = eye
     assert renderer.render([light], eye, 0., 0.25)
     assert abs(sample('Sky', 20.) - (1. - math.exp(-0.125))) < 1e-4
+    light.position = (15., 64., -38.)
+    light.beam = lighting.Beam((1., 0., 0.), 4., .1, .1, .4)
+    assert renderer.render([light], eye, 0., .25)
+    assert sample('Actor', 3.) == 0. and sample('Terrain', 10.) > .999 and sample('Sky', 20.) > .1
     renderer.clear()
     assert all(sample(root, 10.) == 0. for root in depth_light.DRAGON_ROOTS)
     print(f'{project}: visibility, motion, attenuation, volume, cleanup passed')

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from math import sin
+from math import isinf, radians, sin, sqrt, tan
 
 from jin_netease_lib import space
 from jin_netease_lib.depth_light import MATERIAL, DepthLights, DragonLights
@@ -65,8 +65,29 @@ class Daylight(object):
                     light.exposure -= .6 * self.sun
 
 
+class Beam(object):
+    def __init__(self, direction, length, start, end, softness):
+        norm = sqrt(space.dot(direction, direction))
+        if not norm > 0. or isinf(norm) or not 0. < length or isinf(length):
+            raise ValueError('Expected finite nonzero direction and positive length')
+        if not 0. < end or isinf(end) or not 0. <= softness <= 1.:
+            raise ValueError('Expected positive radius and normalized softness')
+        self.axis = space.scale(direction, 1. / norm)
+        self.length = length
+        self.start = start
+        self.end = end
+        self.inner = 1. - softness
+
+    def visible(self, origin, eye):
+        offset = space.subtract(eye, origin)
+        along = max(0., min(self.length, space.dot(offset, self.axis)))
+        delta = space.subtract(offset, space.scale(self.axis, along))
+        return space.dot(delta, delta) <= (32. + self.end) ** 2
+
+
 class Light(object):
-    def __init__(self, profile, position, now, owner, radius=BASE_RADIUS, color=None):
+    def __init__(self, profile, position, now, owner, radius=BASE_RADIUS, color=None, beam=None):
+        self.beam = beam
         self.level, self.duration, self.scale = profile.level, profile.duration, profile.scale
         self.volume_scale = profile.volume * 100. / VOLUME_PERCENT
         self.exposure = 1.
@@ -90,6 +111,11 @@ class Light(object):
 
     def priority(self, eye):
         return self.level * self.radius / (16. + space.distance_sq(eye, self.position))
+
+    def visible(self, eye):
+        if self.beam is not None:
+            return self.beam.visible(self.position, eye)
+        return space.distance_sq(eye, self.position) <= (32 + self.radius) ** 2
 
 
 class Lighting(object):
@@ -176,24 +202,56 @@ class Lighting(object):
         self.lights = [light for light in self.lights if light.owner != owner]
 
     def add(self, profile, position, eye, now, owner=None, color=None):
-        if not self.limit or not eye or space.distance_sq(eye, position) > (32 + self.radius * profile.scale) ** 2:
+        self._submit(profile, position, eye, now, owner, color, None)
+
+    add_point = add
+
+    def add_ray(self, profile, start, end, eye, now, width=.1, softness=.4, owner=None, color=None):
+        delta = space.subtract(end, start)
+        radius = width * .5
+        beam = Beam(delta, sqrt(space.dot(delta, delta)), radius, radius, softness)
+        self._submit(profile, start, eye, now, owner, color, beam)
+
+    def add_spot(self, profile, origin, direction, eye, now, length, angle=40., softness=.4, owner=None, color=None):
+        if not 0. < angle < 180.:
+            raise ValueError('Expected full cone angle in (0, 180) degrees')
+        beam = Beam(direction, length, 0., length * tan(radians(angle * .5)), softness)
+        self._submit(profile, origin, eye, now, owner, color, beam)
+
+    def _submit(self, profile, position, eye, now, owner, color, beam):
+        if not self.limit or not eye:
+            return
+        if beam is not None:
+            visible = beam.visible(position, eye)
+        else:
+            visible = space.distance_sq(eye, position) <= (32 + max(BASE_RADIUS, self.radius) * profile.scale) ** 2
+        if not visible:
+            if owner is not None:
+                self.lights = [light for light in self.lights if light.owner != owner]
             return
         self.lights = [light for light in self.lights if now - light.updated < light.duration]
         for index, light in enumerate(self.lights):
             if owner is not None and light.owner == owner:
-                if light.profile is profile and color is None:
+                if light.profile is profile and color is None and light.beam is beam:
                     light.position, light.updated = position, now
                 else:
-                    self.lights[index] = Light(profile, position, now, owner, self.radius, color)
+                    self.lights[index] = Light(profile, position, now, owner, self.radius, color, beam)
+                    self._trim(eye)
                 return
-            if (owner is None and light.owner is None and profile is light.profile
+            if (beam is None and light.beam is None and owner is None and light.owner is None and profile is light.profile
                     and now - light.updated < profile.merge_seconds
                     and space.distance_sq(position, light.position) < profile.merge_radius ** 2):
                 light.updated = now
                 return
-        self.lights.append(Light(profile, position, now, owner, self.radius, color))
-        if len(self.lights) > self.limit:
-            self.lights.remove(min(self.lights, key=lambda light: light.priority(eye)))
+        self.lights.append(Light(profile, position, now, owner, self.radius, color, beam))
+        self._trim(eye)
+
+    def _trim(self, eye):
+        used = sum(2 if light.beam else 1 for light in self.lights)
+        while used > self.limit:
+            weakest = min(self.lights, key=lambda light: light.priority(eye))
+            self.lights.remove(weakest)
+            used -= 2 if weakest.beam else 1
 
     def render(self, eye, now):
         if not eye:
@@ -203,7 +261,7 @@ class Lighting(object):
             if expires <= now:
                 self._extinguish(actor)
         self.lights = [light for light in self.lights if now - light.updated < light.duration
-                       and space.distance_sq(eye, light.position) <= (32 + light.radius) ** 2]
+                       and light.visible(eye)]
         if self.depth is not None and self.lights and self.daylight is not None:
             self.daylight.update(self.lights, now)
         if self.depth is not None and not self.depth.render(self.lights, eye, now, self.volume):

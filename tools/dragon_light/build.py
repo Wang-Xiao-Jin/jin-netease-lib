@@ -35,11 +35,16 @@ def illuminate(sky, color):
     body.append('vec3 remaining = vec3(1.0);')
     for group in range(depth_light.STAGE_COUNT):
         colors = depth_light.dragon_slot(group, depth_light.CAPACITY)
+        source, axis = (depth_light.dragon_slot(group, slot) for slot in range(2))
+        body.append(f'if ({source}.w < 0.0) {{')
+        body.append(f'    remaining *= 1.0 - beamContribution({source}, {axis}, {colors}, response, point, ray, surfaceDistance);')
+        body.append('} else {')
         for slot, channel in enumerate('xy'):
             position = depth_light.dragon_slot(group, slot)
             volume = 'zw'[slot]
-            body.append(f'remaining *= 1.0 - contribution({position}, {colors}.{channel}, {colors}.{volume}, '
+            body.append(f'    remaining *= 1.0 - contribution({position}, {colors}.{channel}, {colors}.{volume}, '
                         'response, point, normal, ray, surfaceDistance);')
+        body.append('}')
     return body
 
 

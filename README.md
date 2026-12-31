@@ -4,7 +4,7 @@
 
 [客户端补光示例](examples/client.py) · [服务端示例](examples/server.py) · [测试用例](tests/test_physics.py) · [MIT 许可证](LICENSE)
 
-当前源码版本 **0.2.0**。原项目 `netease-physics` 更名为 `jin-netease-lib`。从 0.1.0 升级时，将旧 Python 包 `netease_physics` 的导入改为 `jin_netease_lib`，同步替换分发副本；不要同时装入旧版和新版。历史版本仅包含物理模块。
+当前源码版本 **0.3.0**。原项目 `netease-physics` 更名为 `jin-netease-lib`。从 0.1.0 升级时，将旧 Python 包 `netease_physics` 的导入改为 `jin_netease_lib`，不要同时装入旧版和新版。0.2.0 起包含点光，0.3.0 新增光束和射灯，升级时须同步脚本与着色器。
 
 ## 能做什么
 
@@ -50,7 +50,36 @@ lights.render(camera_position, now_seconds)
 
 在渲染帧用同一时间源（秒）刷新中心和相机世界坐标；同一 owner 会更新而非重复创建。短时闪光可省略 owner。光源停止后仍需调用 `render` 完成回收；移除时调用 `stop(owner)`，切换维度或退出时调用 `clear()`。可选 `Daylight`、自发光查询名和合并参数由宿主提供。详见 [Lamp 示例](examples/client.py)。
 
-默认最多 8 个光源，`quality(2)` 为 16 个，`quality(0)` 关闭。每阶段两个相机相对光源及一个颜色强度向量，仅使用前三个自定义向量。只改变本地画面，不放置光源方块，不写世界亮度。单层深度不能表示多层透光或完整阴影。
+### 光照 API
+
+创建一次 `Lighting` 和 `Profile`，同一个场景的所有调用者在每帧提交后只调用一次 `render`。不要让两个实例同时写同一套材质阶段。
+
+```python
+from jin_netease_lib.lighting import Lighting, Profile
+
+scene = Lighting(clientApi)
+scene.select_backend('OpenGL')
+lamp = Profile(radius=5., level=.85, volume=.18, duration=.2, color=0xffc788)
+
+def frame(eye, now, center, start, hit, forward):
+    scene.add_point(lamp, center, eye, now, owner='lamp')
+    if hit is not None and hit != start:
+        scene.add_ray(lamp, start, hit, eye, now, width=.12, owner='beam', color=0x80deff)
+    else:
+        scene.stop('beam')
+    scene.add_spot(lamp, start, forward, eye, now, length=12., angle=36., softness=.3, owner='torch')
+    scene.render(eye, now)
+```
+
+| 接口 | 几何参数（世界坐标，单位格） |
+| --- | --- |
+| `add_point`（原 `add`） | 中心及 Profile 半径，按场景基础半径缩放 |
+| `add_ray` | 起点到终点的有限光束，`width` 是直径，默认 0.1 |
+| `add_spot` | 顶点、非零方向、轴向长度及完整锥角（度，0 到 180 之间，不含端点），方向自动归一化 |
+
+光束和射灯使用显式尺寸，不随基础点光半径缩放。`softness` 在 0 到 1 之间，表示边缘渐变占半径的比例；设为 0 接近硬边。三种形状共用亮度、体积散射、颜色、寿命和 owner，可用同一 owner 换形。默认 8 个槽，`quality(2)` 为 16，`quality(0)` 关闭。每两盏点光或每根光束、每盏射灯占一个全屏阶段（两个槽），混合后按预算保留高优先级光源。
+
+只改变本地画面，不放置光源方块或写入世界亮度。表面和体积散射使用相机深度裁剪，不等于从灯具发射的碰撞射线，也不生成阴影贴图。需要光束遇墙终止时由宿主提供首个命中点 `hit`，射灯则按命中距离限制 `length`。单层深度不能表示多层透光或完整阴影。
 
 `python tools/dragon_light/build.py --sdk 3.10` 或 `--sdk 3.11` 只生成渲染龙源码工程，**不包含可以直接运行的编译材质或游戏写入端**。宿主可用 `Lighting(api, dragon_writer=writer)` 注入写入端，`select_backend('RenderDragon', sdk_version='3.11')` 切换；写入端接收材质名元组和变动属性字典，全部成功时返回真。不提供写入端时不会启用范围光。
 

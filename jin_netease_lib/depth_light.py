@@ -22,19 +22,31 @@ def vector(light, eye, gain, volume):
 
 
 def batches(lights, eye, now, volume):
-    active = [(light, light.intensity(now)) for light in lights]
+    active = []
+    for light in lights:
+        gain = light.intensity(now)
+        if light.beam is None:
+            active.append((light, gain))
+        elif gain > .001:
+            beam = light.beam
+            origin, packed, scatter = vector(light, eye, gain, volume)
+            yield [origin[:3] + (-beam.length,), beam.axis + (beam.start,),
+                   (packed, beam.inner, scatter, beam.end)]
+    totals = [gain for light, gain in active]
+    for index, (light, gain) in enumerate(active):
+        for other in range(index):
+            neighbor, strength = active[other]
+            radius = min(light.radius, neighbor.radius)
+            delta = space.subtract(light.position, neighbor.position)
+            overlap = 1. - space.dot(delta, delta) / (radius * radius)
+            if overlap > 0.:
+                weight = overlap * overlap
+                totals[index] += strength * weight
+                totals[other] += gain * weight
     vectors = []
-    for light, gain in active:
+    for (light, gain), total in zip(active, totals):
         if gain <= .001:
             continue
-        total = gain
-        for neighbor, strength in active:
-            if neighbor is light:
-                continue
-            radius = min(light.radius, neighbor.radius)
-            overlap = 1. - space.distance_sq(light.position, neighbor.position) / (radius * radius)
-            if overlap > 0.:
-                total += strength * overlap * overlap
         gain /= 1. + .9 * max(0., total - 1.)
         vectors.append(vector(light, eye, gain, volume))
     for offset in range(0, len(vectors), CAPACITY):

@@ -89,6 +89,45 @@ class LightingTest(unittest.TestCase):
         self.scene.render(self.eye, 1.1)
         self.assertFalse(self.api.enabled)
 
+    def test_ray_spot_retarget_and_expiry(self):
+        stage = self.scene.depth.stages[0]
+        self.scene.add_ray(self.lamp, self.center, (15., 2., 3.), self.eye, 0., width=.4, owner='torch')
+        self.scene.render(self.eye, 0.)
+        self.assertEqual(self.api.values[stage, 'light0'], [1., 2., 1., -4.])
+        self.assertEqual(self.api.values[stage, 'light1'], [1., 0., 0., .2])
+        self.assertEqual(self.api.values[stage, 'colors_radius'][3], .2)
+        self.scene.add_spot(self.lamp, self.center, (0., 0., -3.), self.eye, .1, 8., 90., .25, 'torch')
+        self.scene.render(self.eye, .1)
+        self.assertEqual(len(self.scene.lights), 1)
+        self.assertEqual(self.api.values[stage, 'light1'], [0., 0., -1., 0.])
+        self.assertAlmostEqual(self.api.values[stage, 'colors_radius'][3], 8.)
+        self.assertEqual(self.api.values[stage, 'colors_radius'][1], .75)
+        self.scene.add_point(self.lamp, self.center, self.eye, .2, 'torch')
+        self.scene.render(self.eye, .2)
+        self.assertEqual(self.api.values[stage, 'light0'][3], 3.)
+        self.assertEqual(self.api.values[stage, 'light1'], [0.] * 4)
+        self.scene.render(self.eye, 1.3)
+        self.assertFalse(self.scene.active())
+
+    def test_segment_culling_budget_and_validation(self):
+        self.scene.add_ray(self.lamp, (-80., 0., 2.), (80., 0., 2.), self.eye, 0., owner='span')
+        self.scene.render(self.eye, 0.)
+        self.assertEqual(len(self.api.enabled), 1)
+        self.scene.add_ray(self.lamp, (-80., 0., 2.), (-70., 0., 2.), self.eye, .1, owner='span')
+        self.scene.render(self.eye, .1)
+        self.assertFalse(self.api.enabled)
+        for slot in range(7):
+            self.scene.add_spot(self.lamp, self.eye, (0., 0., 1.), self.eye, .2, 6., owner=slot)
+        self.scene.add_point(self.lamp, self.eye, self.eye, .2, 'center')
+        self.scene.render(self.eye, .2)
+        self.assertEqual(len(self.api.enabled), 4)
+        self.assertEqual(len(self.scene.lights), 4)
+        self.assertRaises(ValueError, self.scene.add_ray, self.lamp, self.eye, self.eye, self.eye, 0.)
+        for angle in (0., 180., float('nan')):
+            self.assertRaises(ValueError, self.scene.add_spot, self.lamp, self.eye, self.center, self.eye, 0., 6., angle)
+        self.assertRaises(ValueError, self.scene.add_spot, self.lamp, self.eye, (0., 0., 0.), self.eye, 0., 6.)
+        self.assertRaises(ValueError, self.scene.add_ray, self.lamp, self.eye, self.center, self.eye, 0., -1.)
+
     def test_daylight_and_max_budget(self):
         self.scene.daylight = lighting.Daylight(self.api, self.api, self.api)
         self.scene.quality(2)

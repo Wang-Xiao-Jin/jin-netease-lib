@@ -88,6 +88,84 @@ highp vec3 contribution(highp vec4 source, highp float tint, highp float volume,
     return surface + (1.0 - surface) * scatter;
 }
 
+highp float beamMask(highp vec3 offset, highp vec3 axis, highp float reach,
+                     highp float startRadius, highp float endRadius, highp float inner) {
+    highp float along = dot(offset, axis);
+    if (along < 0.0 || along >= reach) return 0.0;
+    highp float fraction = along / reach;
+    highp float radius = mix(startRadius, endRadius, fraction);
+    highp float edge = length(offset - axis * along) / max(radius, 0.00001);
+    highp float mask = 1.0 - smoothstep(min(inner, 0.9999), 1.0, edge);
+    return mask * (startRadius > 0.0 ? 1.0 : radialFalloff(fraction));
+}
+
+highp vec2 beamInterval(highp vec3 origin, highp vec3 axis, highp float reach,
+                        highp float startRadius, highp float endRadius, highp vec3 ray, highp float depth) {
+    highp float cosine = dot(axis, ray);
+    highp float base = dot(axis, origin);
+    highp float last = length(origin) + reach + endRadius;
+    highp float lower = 0.0;
+    highp float upper = depth > 0.0 ? min(last, depth) : last;
+    if (abs(cosine) > 0.000001) {
+        highp vec2 caps = vec2(base, base + reach) / cosine;
+        lower = max(lower, min(caps.x, caps.y));
+        upper = min(upper, max(caps.x, caps.y));
+    } else if (base > 0.0 || base < -reach) return vec2(0.0);
+    if (upper <= lower) return vec2(0.0);
+    highp float slope = (endRadius - startRadius) / reach;
+    highp vec3 tangent = ray - cosine * axis;
+    highp float shift = clamp(dot(origin, ray), lower, upper);
+    highp float axial = shift * cosine - base;
+    highp vec3 delta = ray * shift - origin - axis * axial;
+    highp float radius = startRadius + slope * axial;
+    highp float rate = cosine * slope;
+    highp float quad = dot(tangent, tangent) - rate * rate;
+    highp float linear = dot(delta, tangent) - radius * rate;
+    highp float bias = dot(delta, delta) - radius * radius;
+    highp float disc = linear * linear - quad * bias;
+    if (abs(quad) < 0.0000001) {
+        if (abs(linear) < 0.0000001) {
+            if (bias > 0.0) return vec2(0.0);
+        } else {
+            highp float boundary = shift - bias / (2.0 * linear);
+            if (linear > 0.0) upper = min(upper, boundary);
+            else lower = max(lower, boundary);
+        }
+    } else if (disc > 0.0) {
+        highp float center = shift - linear / quad;
+        highp float halfSpan = sqrt(disc) / abs(quad);
+        if (quad > 0.0) {
+            lower = max(lower, center - halfSpan);
+            upper = min(upper, center + halfSpan);
+        } else if (cosine > 0.0) lower = max(lower, center + halfSpan);
+        else upper = min(upper, center - halfSpan);
+    } else if (quad > 0.0) return vec2(0.0);
+    return vec2(lower, upper);
+}
+
+highp vec3 beamContribution(highp vec4 source, highp vec4 direction, highp vec4 params,
+                            highp vec3 response, highp vec3 point, highp vec3 ray, highp float depth) {
+    highp float reach = -source.w;
+    highp float surface = depth > 0.0 ? beamMask(point - source.xyz, direction.xyz, reach, direction.w, params.w, params.y) : 0.0;
+    highp float path = 0.0;
+    if (params.z > 0.0) {
+        highp vec2 span = beamInterval(source.xyz, direction.xyz, reach, direction.w, params.w, ray, depth);
+        if (span.y > span.x) {
+            highp vec3 mid = ray * (0.5 * (span.x + span.y)) - source.xyz;
+            highp vec3 stepRay = ray * (0.387298335 * (span.y - span.x));
+            highp float radius = mix(direction.w, params.w, clamp(dot(mid, direction.xyz) / reach, 0.0, 1.0));
+            path = 8.0 * beamMask(mid, direction.xyz, reach, direction.w, params.w, params.y);
+            path += 5.0 * beamMask(mid - stepRay, direction.xyz, reach, direction.w, params.w, params.y);
+            path += 5.0 * beamMask(mid + stepRay, direction.xyz, reach, direction.w, params.w, params.y);
+            path *= (span.y - span.x) / max(36.0 * radius, 0.0001);
+        }
+    }
+    highp float intensity = floor(params.x / 262144.0) / 63.0;
+    highp vec3 rgb = mod(floor(params.x / vec3(4096.0, 64.0, 1.0)), 64.0) / 63.0;
+    highp vec3 scatter = rgb * (1.0 - exp(-params.z * intensity * path));
+    return scatter + (1.0 - scatter) * response * rgb * (intensity * surface);
+}
+
 void main() {
     vec4 color = texture2D(TEXTURE_0, uv);
     highp float depth = texture2D(TEXTURE_2, uv).r;
@@ -103,8 +181,13 @@ void main() {
 #endif
     if (depth > 0.0) {
         highp vec3 response = surfaceResponse(color.rgb);
-        highp vec3 remaining = 1.0 - contribution(EXTRA_VECTOR1, EXTRA_VECTOR3.x, EXTRA_VECTOR3.z, response, point, normal, ray, surfaceDistance);
-        remaining *= 1.0 - contribution(EXTRA_VECTOR2, EXTRA_VECTOR3.y, EXTRA_VECTOR3.w, response, point, normal, ray, surfaceDistance);
+        highp vec3 remaining;
+        if (EXTRA_VECTOR1.w < 0.0) {
+            remaining = 1.0 - beamContribution(EXTRA_VECTOR1, EXTRA_VECTOR2, EXTRA_VECTOR3, response, point, ray, surfaceDistance);
+        } else {
+            remaining = 1.0 - contribution(EXTRA_VECTOR1, EXTRA_VECTOR3.x, EXTRA_VECTOR3.z, response, point, normal, ray, surfaceDistance);
+            remaining *= 1.0 - contribution(EXTRA_VECTOR2, EXTRA_VECTOR3.y, EXTRA_VECTOR3.w, response, point, normal, ray, surfaceDistance);
+        }
         color.rgb += (1.0 - color.rgb) * (1.0 - remaining);
     }
     gl_FragColor = color;

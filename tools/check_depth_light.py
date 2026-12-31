@@ -49,13 +49,18 @@ def check(context, legacy):
                        0., 0., -(FAR + NEAR) / (FAR - NEAR), -1.,
                        0., 0., -2. * FAR * NEAR / (FAR - NEAR), 0.)
 
-    def sample(distance=None, source=SOURCE, volume=0.25, offset=0, yaw=0., packed=WHITE, raw=False, second=False):
+    def sample(distance=None, source=SOURCE, volume=0.25, offset=0, yaw=0., packed=WHITE, raw=False, second=False, beam=None):
         cosine, sine = math.cos(yaw), math.sin(yaw)
         program['WORLDVIEW'] = (cosine, 0., -sine, 0., 0., 1., 0., 0., sine, 0., cosine, 0., 0., 0., 0., 1.)
         empty = (0., 0., 0., 0.)
         program['EXTRA_VECTOR1'] = empty if second else source
         program['EXTRA_VECTOR2'] = source if second else empty
         program['EXTRA_VECTOR3'] = (0., packed, 0., volume) if second else (packed, 0., volume, 0.)
+        if beam:
+            origin, axis, radius = beam
+            program['EXTRA_VECTOR1'] = origin
+            program['EXTRA_VECTOR2'] = axis
+            program['EXTRA_VECTOR3'] = packed, .6, volume, radius
         value = 1. if distance is None else FAR * (distance - NEAR) / (distance * (FAR - NEAR))
         depth.write(struct.pack('f', value))
         triangle.render(vertices=3)
@@ -64,6 +69,15 @@ def check(context, legacy):
         assert alpha == 0.375 and all(0. <= channel <= 1. for channel in (red, green, blue))
         return (red, green, blue) if raw else (red - BASE) / (1. - BASE)
 
+    ray = ((-2., 0., -6., -4.), (1., 0., 0., .1), .1)
+    spot = ((0., 0., -2., -8.), (0., 0., -1., 0.), 3.)
+    assert sample(5., beam=ray) == sample(1., beam=spot) == 0.
+    assert sample(6., beam=ray, volume=0.) > .999
+    assert 0. < sample(5.92, beam=ray, volume=0.) < sample(6., beam=ray, volume=0.)
+    assert sample(beam=ray) > .10 and sample(beam=ray, offset=30) == 0.
+    assert sample(beam=spot) > 0. and sample(beam=spot, offset=30) == 0.
+    assert sample(4., beam=spot, volume=0.) > sample(8., beam=spot, volume=0.) > 0.
+    assert sample(11., beam=spot, volume=0.) == sample(4., beam=spot, volume=0., offset=25) == 0.
     peak = sample()
     assert abs(peak - (1. - math.exp(-0.25))) < 1e-4
     assert sample(volume=0.) == sample(3.) == sample(offset=45) == 0.
