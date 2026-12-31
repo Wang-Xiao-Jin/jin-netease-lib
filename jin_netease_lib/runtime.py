@@ -155,6 +155,8 @@ class Physics(object):
                 raise RuntimeError("CreatePxActor failed")
             if not add_triggers(phys, shape.parts, density):
                 raise RuntimeError("Box trigger setup failed; discard the partial actor")
+            if hasattr(shape, 'volume') and not phys.SetMass(shape.volume * density):
+                raise RuntimeError('Shape mass failed; discard partial actor')
             if shape.custom_center and not phys.SetCMassLocalPose(shape.center):
                 raise RuntimeError('Custom center failed; discard partial actor')
             phys.SetMaxAngularVelocity(MAX_SPIN)

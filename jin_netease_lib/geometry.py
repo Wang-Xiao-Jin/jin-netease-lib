@@ -80,3 +80,48 @@ def world_boxes(parts, foot, rotation):
     axes = tuple(space.rotate(axis, rotation) for axis in WORLD_AXES)
     for center, half in parts:
         yield space.add(foot, space.rotate(center, rotation)), half, axes
+
+
+class HullBox(Box):
+    """World space convex core plus a spherical margin."""
+    def __init__(self, center, half, axes, points, faces, edges, rounding):
+        Box.__init__(self, center, half, axes)
+        self.points, self.faces, self.edges = points, faces, edges
+        self.rounding = rounding
+
+    def rotated(self, origin, axes, rotation):
+        return HullBox(origin, self.half, axes, tuple(space.rotate(p, rotation) for p in self.points),
+                       tuple(space.rotate(n, rotation) for n in self.faces), self.edges, self.rounding)
+
+    def radius(self, direction):
+        return max(abs(space.dot(p, direction)) for p in self.points) + self.rounding
+
+    def support(self, normal):
+        values = [space.dot(p, normal) for p in self.points]
+        best = max(values)
+        points = [p for p, d in zip(self.points, values) if best - d < 1e-7]
+        patch = tuple(sum(row)/len(row) for row in zip(*points))
+        return space.add(self.center, space.add(patch, space.scale(normal, self.rounding)))
+
+
+def hull_topology(points):
+    from itertools import combinations
+    faces = []
+    edges = set()
+    for i, j, k in combinations(range(len(points)), 3):
+        n = space.cross(space.subtract(points[j], points[i]), space.subtract(points[k], points[i]))
+        if space.dot(n, n) < 1e-14:
+            continue
+        n = space.unit(n, UP)
+        dots = [space.dot(space.subtract(p, points[i]), n) for p in points]
+        if min(dots) < -1e-7 and max(dots) > 1e-7:
+            continue
+        if min(dots) >= -1e-7:
+            n = space.scale(n, -1)
+        if not any(space.dot(n, f) > 1.-1e-9 for f in faces):
+            faces.append(n)
+        edges.update(((i,j),(j,k),(i,k)))
+    if len(faces) < 4 or not any(abs(space.dot(n, space.cross(a, b))) > 1e-7
+                                 for n, a, b in combinations(faces, 3)):
+        raise ValueError('Convex hull needs three-dimensional vertices')
+    return tuple(faces), tuple(sorted(edges))

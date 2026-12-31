@@ -118,6 +118,13 @@ class Frame(object):
                 active.append((height, body, foot, rotation))
         if self.stats is not None:
             self.stats.update(active=len(active), parked=len(parked))
+        # Include fast movers whose old cells miss each other's path.
+        if len(active) > 1:
+            for height, body, foot, rotation in active:
+                if self.settings.resolve(body)['relative_ccd']:
+                    velocity = body.phys.GetLinearVelocity() or ZERO
+                    if max(map(abs, velocity)) * self.step > 1.:
+                        self.neighbors.fast.add(body.actor)
         groups = list(fixed_groups(self.policy.fixed_pairs(self.world)))
         self.grouped = set(key for group in groups for key in group)
         for height, body, foot, rotation in sorted(active, key=lambda item: item[0]):
@@ -212,7 +219,7 @@ class Frame(object):
         shape = self.policy.shapes[body.kind]
         pivot = space.add(foot, space.rotate(shape.center, rotation)) if shape.custom_center else space.add(
             foot, space.scale(space.up_axis(rotation), shape.half[1]))
-        boxes = tuple(placement.Box(*box) for box in self.policy.shapes[body.kind].boxes(foot, rotation))
+        boxes = shape.colliders(foot, rotation)
         if fields:
             sample = self.policy.medium(body, pivot) if self.policy.medium else {}
             forecast = space.add(forecast, field_delta(shape, phys.GetMass(), boxes, velocity,
@@ -232,7 +239,9 @@ class Frame(object):
             half = tuple(box.radius(axis) for axis in placement.WORLD_AXES)
             arc = min(radius * 2, sqrt(space.dot(spin, spin)) * radius * self.step)
             self.rest.moving(body, pivot, half, space.scale(forecast, self.step), arc, base)
-        if (not fields and actor not in self.grouped and options['sleep'] and not release and not link and not self.policy.active(body) and body.rest is not None
+        curved = isinstance(boxes[0], placement.HullBox)
+        if (not fields and not curved and actor not in self.grouped and options['sleep']
+                and not release and not link and not self.policy.active(body) and body.rest is not None
                 and not body.restoring and pending == ZERO and moving == forecast
                 and space.dot(velocity, velocity) < 0.32 ** 2 and space.dot(spin, spin) < 0.65 ** 2):
             if body.rest.settled(body, foot, rotation, base):
@@ -240,7 +249,7 @@ class Frame(object):
         else:
             body.rest_sample = None
         incoming_spin = self.neighbors.spins.pop(actor, spin)
-        if (not fields and actor in self.grouped and options['joint_support'] and not release and not host
+        if (not fields and not curved and actor in self.grouped and options['joint_support'] and not release and not host
                 and options['gravity_enabled'] and not self.policy.active(body)
                 and not any(options['lock_translation']) and not any(options['lock_rotation'])
                 and pending == ZERO and not support and moving == forecast and spin == incoming_spin
@@ -295,6 +304,7 @@ class Frame(object):
             hits, turn = (), 1.
         else:
             self.terrain.fast_sweep = opts["fast_sweep"]
+            self.terrain.angular_ccd = opts["angular_ccd"]
             hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
                                            space.scale(spin, self.step), flight=propelled)
         if hits and propelled:
@@ -340,6 +350,9 @@ class Frame(object):
         for box in boxes:
             if box.center[1] - box.radius(placement.UP) > low + placement.EPSILON:
                 continue
+            if isinstance(box, placement.HullBox):
+                arms.append(space.subtract(box.support((0.,-1.,0.)), pivot))
+                continue
             arm = space.subtract(box.center, pivot)
             for axis, half in zip(box.axes, box.half):
                 if abs(axis[1]) > 0.005:
@@ -357,7 +370,7 @@ class Frame(object):
             error = space.scale(error, -1)
         tilt = sqrt(space.dot(error, error))
         speed = sqrt(spin[0] ** 2 + spin[2] ** 2)
-        if (tilt < 0.15 and speed ** 2 * radius < self.policy.gravity
+        if (not isinstance(boxes[0], placement.HullBox) and tilt < 0.15 and speed ** 2 * radius < self.policy.gravity
                 and ((speed < 0.05 and tilt < 0.005) or space.dot(error, spin) * self.step >= tilt * tilt > 0)):
             spin = (error[0] / self.step, spin[1], error[2] / self.step)
         if space.dot(spin, spin) < 1e-10:
@@ -377,6 +390,7 @@ class Frame(object):
         return space.add(velocity, (0, lift / self.step, 0)), spin
 
     def finish(self):
+        self.settings.projections[self.dimension] = self.neighbors.next_cache
         self._finish_impacts()
         if self.policy.debug_draw:
             for actor, point, normal, magnitude in self.neighbors.markers:

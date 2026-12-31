@@ -46,6 +46,52 @@ class Shape(object):
         return geometry.world_boxes(self.parts, foot, rotation)
 
 
+    def colliders(self, foot, rotation):
+        return tuple(geometry.Box(*row) for row in self.boxes(foot, rotation))
+
+
+class Convex(Shape):
+    """Hull from local vertices in foot space, with optional mass overrides."""
+    def __init__(self, vertices, **opts):
+        points = tuple(vector(p) for p in vertices)
+        if not 4 <= len(points) <= 32:
+            raise ValueError('Supply 4..32 hull vertices')
+        faces, edges = geometry.hull_topology(points)
+        self._init_core(points, faces, edges, 0., opts)
+
+    def _init_core(self, points, faces, edges, rounding, opts):
+        low = tuple(min(row)-rounding for row in zip(*points))
+        high = tuple(max(row)+rounding for row in zip(*points))
+        mid = space.scale(space.add(low, high), .5)
+        size = space.subtract(high, low)
+        Shape.__init__(self, size, [(mid, space.scale(size, .5))], **opts)
+        self.custom_center = True
+        self.points = tuple(space.subtract(p, mid) for p in points)
+        self.faces, self.edges, self.rounding = faces, edges, rounding
+        self.radius += space.distance_sq(mid, self.center) ** .5
+
+    def colliders(self, foot, rotation):
+        center, half, axes = next(self.boxes(foot, rotation))
+        return (geometry.HullBox(center, half, axes, tuple(space.rotate(p, rotation) for p in self.points),
+                                 tuple(space.rotate(n, rotation) for n in self.faces), self.edges, self.rounding),)
+
+
+class Sphere(Convex):
+    def __init__(self, radius, **opts):
+        r = vector((radius,)*3, True)[0]
+        opts.setdefault('inertia', (.4*r*r,)*3)
+        self._init_core(((0.,r,0.),), (), (), r, opts)
+        self.volume = 4.*3.141592653589793*r**3/3.
+
+
+class Capsule(Convex):
+    """Upright capsule, length excludes hemispheres."""
+    def __init__(self, radius, length, **opts):
+        r, h, unused = vector((radius, length, 1.), True)
+        self._init_core(((0.,r,0.), (0.,r+h,0.)), (), ((0,1),), r, opts)
+        self.volume = 3.141592653589793*r*r*(h+4.*r/3.)
+
+
 class Policy(object):
     """Create one policy per world. Override only the hooks a game needs."""
     def __init__(self, shapes, gravity, ignored=()):
@@ -171,6 +217,7 @@ def field_delta(shape, mass, boxes, speed, options, sample, gravity, dt):
         for box in boxes:
             r = box.radius(geometry.UP)
             volume = 8. * box.half[0] * box.half[1] * box.half[2]
+            volume = getattr(shape, 'volume', volume)
             wet += volume * min(1., max(0., (surface - box.center[1] + r) / (2.*r)))
             total += volume
     fraction = wet / total if total else 0.

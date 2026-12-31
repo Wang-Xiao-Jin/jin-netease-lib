@@ -263,6 +263,78 @@ class ApiTest(unittest.TestCase):
         self.assertFalse(self.world.joints)
         self.assertRaises(ValueError, self.world.connect, a, b, (0.,0.,0.), px.BALL, motor=(2.,1.))
 
+    def test_rounded_rays_graze_and_miss_envelope_corners(self):
+        self.world.define('ball', px.Sphere(.5))
+        self.scene.actors['sphere'] = Actor((0., 0., 0.))
+        self.world.attach('sphere', 0, 'ball')
+        self.assertIsNone(self.world.raycast(((-2., .95, .45), (1.,0.,0.), 5.), 0))
+        hit = self.world.raycast(((-2., .8, 0.), (1.,0.,0.), 5.), 0)
+        self.assertAlmostEqual(hit[1][0], -.4, places=6)
+        self.assertAlmostEqual(hit[2][0], -.8, places=4)
+        self.assertIsNone(self.world.raycast(((-2., .8, 0.), (1.,0.,0.), 1.), 0))
+
+    def test_hull_capsule_and_high_speed_cast(self):
+        from jin_netease_lib import sweep
+        q = (0.,0.,0.,1.)
+        capsule = px.Capsule(.25, 1.).colliders((0.,0.,0.),q)[0]
+        hit = sweep.ray_shape(((-2., 1.4, 0.), (1.,0.,0.), 5.), capsule)
+        self.assertAlmostEqual(hit[0][0], -.2, places=6)
+        vertices = [(0.,0.,0.), (1.,0.,0.), (0.,1.,0.), (0.,0.,1.)]
+        hull = px.Convex(vertices).colliders((0.,0.,0.),q)[0]
+        hit = sweep.ray_shape(((2., .2, .2), (-1.,0.,0.), 3.), hull)
+        self.assertAlmostEqual(hit[0][0], .6)
+        self.assertIsNone(sweep.ray_shape(((2., .8, .8), (-1.,0.,0.), 3.), hull))
+        self.assertRaises(ValueError, px.Convex, vertices[:3]+[(1.,1.,0.)])
+        wall = sweep.axis_box((2.,-1.,-1.),(2.01,2.,1.))
+        self.assertAlmostEqual(px.cast(capsule, wall, (100.,0.,0.))[0], .0175)
+        sphere = px.Sphere(.5).colliders((0.,0.,0.),q)[0]
+        other = px.Sphere(.5).colliders((5.,.6,0.),q)[0]
+        self.assertAlmostEqual(px.cast(sphere, other, (10.,0.,0.))[0], .42, places=6)
+
+    def test_pair_cache_never_reuses_overlap_or_impulses(self):
+        from jin_netease_lib.contacts import Neighbors
+        a, b = self.create(), self.create('b')
+        self.world.configure(diagnostics=True)
+        self.world.policy.settings.flush()
+        shape = self.world.policy.shapes['crate']
+        q = (0.,0.,0.,1.)
+        boxes = shape.colliders((0.,0.,0.), q)
+        target = shape.colliders((.6,0.,0.), q)
+        n = Neighbors(self.world, 0, .05, self.world.policy)
+        self.assertAlmostEqual(n.contact(a,b,boxes,target,(1.,0.,0.))[0], .1)
+        n.cache, n.next_cache = n.next_cache, {}
+        self.assertIsNone(n.contact(a,b,boxes,target,(-1.,0.,0.)))
+        self.assertEqual(1, self.world.get_statistics()['cache_hits'])
+        self.assertFalse(n.next_cache)
+        target = shape.colliders((1.3,.5,0.), (0.,0.,.70710678,.70710678))
+        self.assertAlmostEqual(n.contact(a,b,boxes,target,(1.,0.,0.))[0], .05)
+
+    def test_spinning_bar_hits_thin_target(self):
+        from jin_netease_lib.contacts import Neighbors
+        self.world.define('bar', px.Box((2., .08, .08)))
+        self.scene.actors['bar'] = Actor((0.,0.,0.))
+        body = self.world.attach('bar', 0, 'bar')
+        n = Neighbors(self.world, 0, .05, self.world.policy)
+        n.spins[body.actor] = (0.,0.,22.)
+        q = (0.,0.,0.,1.)
+        bar = self.world.policy.shapes['bar'].colliders((0.,0.,0.),q)
+        target = px.Box((.04,.04,.04)).colliders((.6,.62,0.),q)
+        self.assertIsNotNone(n.angular_hit(body, bar, target, (0.,0.,0.)))
+        body.configure(angular_ccd=False)
+        self.world.policy.settings.flush()
+        self.world.policy.settings.resolve(body)
+        self.assertIsNone(n.angular_hit(body, bar, target, (0.,0.,0.)))
+
+    def test_debug_frame_projection(self):
+        lines = []
+        draw = px.DebugLines(lambda a,b,k: lines.append((a,b,k)))
+        shape = px.Capsule(.15,.5)
+        draw(None, shape.colliders((0.,0.,0.),(0.,0.,0.,1.)), (.0,.4,.0), [((.0,.0,.0), (0.,1.,0.), 1.)])
+        svg = px.DebugLines.svg(lines)
+        self.assertIn('viewBox=', svg)
+        self.assertEqual(svg.count('<path'), len(lines))
+        self.assertIn('#ee4158', svg)
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

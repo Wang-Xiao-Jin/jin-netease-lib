@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Public physics API. No automatic event subscriptions."""
-from jin_netease_lib.model import Shape, Policy, vector, SoftBody
+from jin_netease_lib.model import Shape, Policy, vector, SoftBody, Sphere, Capsule, Convex
 from jin_netease_lib import space
 from jin_netease_lib.runtime import Physics
 from jin_netease_lib.settings import (
@@ -8,7 +8,7 @@ from jin_netease_lib.settings import (
     BEGIN, STAY, END, ATTACK, USE, PICK, PLACE)
 from jin_netease_lib.picking import ray_parts
 from jin_netease_lib.placement import fit_face, blocking_block, on_face
-from jin_netease_lib.sweep import cast, Terrain
+from jin_netease_lib.sweep import cast, Terrain, ray_shape
 
 NEW, ADOPT = 'new', 'adopt'
 Box = Shape
@@ -93,11 +93,52 @@ class DebugLines(object):
     def __init__(self, line):
         self.line = line
 
+    def rounded(self, box):
+        from math import sin, cos, pi
+        for point in box.points:
+            center = space.add(box.center, point)
+            for i, a in enumerate(box.axes):
+                b = box.axes[i-1]
+                last = space.add(center, space.scale(a, box.rounding))
+                for j in range(1, 25):
+                    theta = j*pi/12.
+                    unit = space.add(space.scale(a, cos(theta)), space.scale(b, sin(theta)))
+                    now = space.add(center, space.scale(unit, box.rounding))
+                    self.line(last, now, 'curve')
+                    last = now
+        if len(box.points) == 2:
+            for i in (0, 2):
+                for sign in (-1.,1.):
+                    d = space.add(box.center, space.scale(box.axes[i], box.rounding*sign))
+                    self.line(space.add(d, box.points[0]), space.add(d, box.points[1]), 'curve')
+
+    @staticmethod
+    def svg(lines):
+        """Render a captured frame outside the game without file or UI access."""
+        colors = dict(box='#5485b8', curve='#3d997c', center='#ebb642', contact='#ef765b', normal='#ee4158')
+        def xy(p):
+            return ((p[0]-p[2])*.8660254, (p[0]+p[2])*.5 - p[1])
+        rows = [(xy(a), xy(b), colors[tag]) for a,b,tag in lines]
+        if not rows:
+            raise ValueError('Empty frame')
+        x,y = zip(*(p for a,b,c in rows for p in (a,b)))
+        view = (min(x)-.12, min(y)-.12, max(x)-min(x)+.24, max(y)-min(y)+.24)
+        start = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="%f %f %f %f" stroke-width=".008" stroke-linecap="round">' % view
+        return start + ''.join('<path d="M%f,%f L%f,%f" stroke="%s"/>' % (a+b+(color,))
+                               for a,b,color in rows) + '</svg>'
+
     def __call__(self, body, boxes, pivot, contacts):
         if pivot is not None:
             for axis in ((.07,0.,0.), (0.,.07,0.), (0.,0.,.07)):
                 self.line(space.subtract(pivot, axis), space.add(pivot, axis), 'center')
         for box in boxes:
+            if hasattr(box, 'rounding'):
+                if box.rounding:
+                    self.rounded(box)
+                else:
+                    for i,j in box.edges:
+                        self.line(space.add(box.center, box.points[i]), space.add(box.center, box.points[j]), 'box')
+                continue
             arms = [space.scale(a, h) for a, h in zip(box.axes, box.half)]
             for k in range(3):
                 for sign in (-1., 1.):
@@ -218,15 +259,24 @@ class World(Physics):
         self.policy.settings.listener = listener
 
     def raycast(self, ray, dimension, mask=ATTACK | USE | PICK | PLACE):
-        def candidates():
-            for body in self.props.values():
-                if body.dimension != dimension or not (self.policy.settings.resolve(body)['query_mask'] & mask):
-                    continue
-                foot = self.pos(body.actor)
-                rotation = self.policy.rotation(body)
-                if foot and rotation:
-                    yield body.actor, foot, rotation, self.policy.shapes[body.kind].parts
-        return ray_parts(ray, candidates())
+        nearest = None
+        origin, direction, reach = ray
+        for body in self.props.values():
+            if body.dimension != dimension or not (self.policy.settings.resolve(body)['query_mask'] & mask):
+                continue
+            foot, q = self.pos(body.actor), self.policy.rotation(body)
+            if not foot or not q:
+                continue
+            shape = self.policy.shapes[body.kind]
+            if isinstance(shape, Convex):
+                hit = ray_shape((origin, direction, reach), shape.colliders(foot, q)[0])
+                candidate = (body.actor,) + hit if hit else None
+            else:
+                candidate = ray_parts((origin, direction, reach), [(body.actor, foot, q, shape.parts)])
+            if candidate:
+                nearest = candidate
+                reach = space.distance_sq(origin, candidate[1]) ** .5
+        return nearest
 
     def fit_face(self, body, block, point, normal, pose, make_pose, accept):
         config = self.policy.settings.resolve(body)

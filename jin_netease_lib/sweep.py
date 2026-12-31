@@ -27,7 +27,99 @@ def axes_for(first, second):
     return axes
 
 
-def cast(first, second, travel, skin=0.0, axes=None):
+def _core(box):
+    if isinstance(box, placement.HullBox):
+        return box.points, box.faces, box.edges, box.rounding
+    vertices = []
+    for signs in product((-1., 1.), repeat=3):
+        p = ZERO
+        for a, h, s in zip(box.axes, box.half, signs):
+            p = space.add(p, space.scale(a, h*s))
+        vertices.append(p)
+    edges = [(i,i+k) for i in range(8) for k in (1,2,4) if not i & k]
+    return vertices, box.axes, edges, 0.
+
+
+def _features(source, target, edges, offset):
+    for p in source:
+        p = space.add(p, offset)
+        for v in target:
+            yield space.subtract(p, v)
+        for a,b in edges:
+            arm = space.subtract(p, target[a])
+            axis = space.subtract(target[b], target[a])
+            length = space.dot(axis, axis)
+            if length > 1e-12:
+                f = space.dot(arm, axis) / length
+                if 0. < f < 1.:
+                    yield space.subtract(arm, space.scale(axis, f))
+
+
+def convex_cast(first, second, travel, skin):
+    # Face normals and edge cross products bound the polytope sweep.
+    # Refine first contact against rounded vertices and edges at the new time.
+    pa, fa, ea, ra = _core(first)
+    pb, fb, eb, rb = _core(second)
+    offset = space.subtract(first.center, second.center)
+    margin = ra + rb
+    axes = list(fa) + list(fb) + list(placement.WORLD_AXES)
+    for a,b in ea:
+        edge = space.subtract(pa[a], pa[b])
+        for i,j in eb:
+            axes.append(space.cross(edge, space.subtract(pb[i], pb[j])))
+    enter, leave = -float('inf'), 1.
+    depth, nearest, normal = float('inf'), None, None
+    for iteration in range(16):
+        previous = max(enter, 0.)
+        if margin:
+            d = space.add(offset, space.scale(travel, previous))
+            axes.extend(_features(pa, pb, eb, d))
+            axes.extend(_features(pb, pa, ea, space.scale(d, -1.)))
+        for axis in axes:
+            length = space.dot(axis, axis)
+            if length < 1e-16:
+                continue
+            n = space.scale(axis, length ** -.5)
+            a = [space.dot(p, n) for p in pa]
+            b = [space.dot(p, n) for p in pb]
+            origin, speed = space.dot(offset, n), space.dot(travel, n)
+            left = max(a)-min(b)+margin+origin
+            right = max(b)-min(a)+margin-origin
+            if min(left, right) < depth:
+                depth = min(left, right)
+                nearest = n if right < left else space.scale(n, -1.)
+            if abs(speed) < TINY:
+                if min(left,right)+skin <= TINY:
+                    return None
+                continue
+            start, end = (-left-skin)/speed, (right+skin)/speed
+            if speed < 0:
+                start, end = end, start
+            if start > enter:
+                enter, normal = start, n if speed < 0 else space.scale(n, -1.)
+            leave = min(leave, end)
+            if enter > leave or leave <= 0:
+                return None
+        if enter < 0:
+            return 0., nearest, depth
+        if not margin or enter - previous < 1e-9:
+            return enter, normal, 0.
+        axes = []
+    return enter, normal, 0.
+
+
+def ray_shape(ray, box):
+    origin, direction, reach = ray
+    point = placement.HullBox(origin, ZERO, placement.WORLD_AXES, (ZERO,), (), (), 0.)
+    travel = space.scale(direction, reach)
+    hit = convex_cast(point, box, travel, 0.)
+    if hit:
+        return space.add(origin, space.scale(travel, hit[0])), hit[1]
+
+
+def cast(first, second, travel, skin=0.0, axes=None, radii=None):
+    if isinstance(first, placement.HullBox) or isinstance(second, placement.HullBox):
+        return convex_cast(first, second, travel, skin)
     offset = space.subtract(first.center, second.center)
     enter, leave = -float('inf'), 1.0
     nearest, depth = None, float('inf')
@@ -35,7 +127,7 @@ def cast(first, second, travel, skin=0.0, axes=None):
     for axis in axes or axes_for(first.axes, second.axes):
         origin = space.dot(offset, axis)
         speed = space.dot(travel, axis)
-        radius = first.radius(axis) + second.radius(axis)
+        radius = radii[axis] if radii else first.radius(axis) + second.radius(axis)
         overlap = radius - abs(origin)
         if overlap < depth:
             nearest = axis if origin >= 0 else space.scale(axis, -1)
@@ -68,7 +160,10 @@ def rotated(boxes, pivot, travel, turn, fraction):
     origin = space.add(pivot, space.scale(travel, fraction))
     for box in boxes:
         arm = space.rotate(space.subtract(box.center, pivot), rotation)
-        yield placement.Box(space.add(origin, arm), box.half, axes)
+        if isinstance(box, placement.HullBox):
+            yield box.rotated(space.add(origin, arm), axes, rotation)
+        else:
+            yield placement.Box(space.add(origin, arm), box.half, axes)
 
 
 def bounds(boxes):
@@ -106,6 +201,7 @@ class Terrain(object):
         self.dimension = dimension
         self.cache = {}
         self.fast_sweep = True
+        self.angular_ccd = True
 
     def candidates(self, limits, travel):
         lower, upper = limits
@@ -147,7 +243,7 @@ class Terrain(object):
         region = rotation_bounds(bounds(boxes), pivot, turn, radius)
         obstacles = tuple(box for box in self.candidates(region, travel)
                           if box.center[1] + box.half[1] > floor + placement.EPSILON)
-        return spin_limit(boxes, obstacles, pivot, travel, turn, radius * sqrt(space.dot(turn, turn)))
+        return spin_limit(boxes, obstacles, pivot, travel, turn, radius * sqrt(space.dot(turn, turn)), self.angular_ccd)
 
     def contacts(self, boxes, pivot, travel, turn, flight=False):
         angle = sqrt(space.dot(turn, turn))
@@ -177,7 +273,7 @@ class Terrain(object):
             limited = space.add(limited, space.scale(normal, inward * (fraction - 1.0)))
         if arc < 0.01 or (not flight and any(hit[1][1] > 0.999 for hit in hits)):
             return hits, 1.0
-        limit = spin_limit(boxes, obstacles, pivot, limited, turn, arc)
+        limit = spin_limit(boxes, obstacles, pivot, limited, turn, arc, self.angular_ccd)
         return hits, limit
 
 
@@ -206,10 +302,14 @@ def _crossing(boxes, obstacles, axes, travel):
     return nearest
 
 
-def spin_limit(boxes, obstacles, pivot, travel, turn, arc):
+def spin_limit(boxes, obstacles, pivot, travel, turn, arc, adaptive=True):
     if not obstacles:
         return 1.0
     steps = min(24, max(2, int(ceil(arc / 0.04))))
+    if adaptive and arc > .04:
+        width = min(min(b.half) for b in tuple(boxes) + tuple(obstacles))
+        stride = max(.002, min(.04, width * .75))
+        steps = min(128, max(steps, int(ceil((arc + sqrt(space.dot(travel, travel))) / stride))))
     for index in range(1, steps + 1):
         fraction = float(index) / steps
         for box in rotated(boxes, pivot, travel, turn, fraction):
@@ -218,7 +318,10 @@ def spin_limit(boxes, obstacles, pivot, travel, turn, arc):
                 if any(abs(distance[axis]) >= obstacle.half[axis] + box.radius(direction)
                        for axis, direction in enumerate(placement.WORLD_AXES)):
                     continue
-                if not box.overlaps_box(obstacle.center, obstacle.half, obstacle.axes):
+                if isinstance(box, placement.HullBox):
+                    if not cast(box, obstacle, ZERO):
+                        continue
+                elif not box.overlaps_box(obstacle.center, obstacle.half, obstacle.axes):
                     continue
                 return float(index - 1) / steps
     return 1.0

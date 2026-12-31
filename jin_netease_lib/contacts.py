@@ -3,7 +3,7 @@ from itertools import product
 from jin_netease_lib.settings import IGNORE, SENSOR, A_ONLY, B_ONLY, BOTH
 
 from jin_netease_lib import geometry as placement, space
-from jin_netease_lib.sweep import ZERO, axis_box, cast
+from jin_netease_lib.sweep import ZERO, axis_box, cast, axes_for, rotated
 
 SKIN = 0.015
 CELL_SIZE = 4
@@ -128,7 +128,12 @@ def patch_center(boxes, others, travel, hit, multiple):
         for b in others:
             candidate = hit if len(boxes) == len(others) == 1 else cast(a, b, travel, SKIN)
             if candidate and abs(candidate[0] - hit[0]) < 1e-5 and space.dot(candidate[1], hit[1]) > .9999:
-                parts.extend(manifold(a, b, hit[1], shift))
+                if isinstance(a, placement.HullBox):
+                    parts.append(space.add(a.support(space.scale(hit[1], -1.)), shift))
+                elif isinstance(b, placement.HullBox):
+                    parts.append(b.support(hit[1]))
+                else:
+                    parts.extend(manifold(a, b, hit[1], shift))
     if parts and not multiple:
         return min(parts, key=lambda p: space.distance_sq(p, boxes[0].center))
     if not parts:
@@ -151,6 +156,9 @@ class Neighbors(object):
         self.ordinary = {}
         self.props = {}
         self.pairs = set()
+        self.fast = set()
+        self.cache = self.settings.projections.get(dimension, {})
+        self.next_cache = {}
         self.grounded = {}
         self.separating = {}
         self.damage = {}
@@ -206,8 +214,7 @@ class Neighbors(object):
             boxes = ()
             rotation = self.policy.rotation(prop) if foot else None
             if rotation:
-                parts = self.policy.shapes[prop.kind].boxes(foot, rotation)
-                boxes = tuple(placement.Box(*box) for box in parts)
+                boxes = self.policy.shapes[prop.kind].colliders(foot, rotation)
             self.props[actor] = boxes, prop.phys.GetLinearVelocity() or ZERO
         return self.props[actor]
 
@@ -248,10 +255,59 @@ class Neighbors(object):
                 self.policy.impact(self.world, body, actor)
         return velocity
 
+    def contact(self, body, other, boxes, others, relative):
+        if (len(boxes) != 1 or len(others) != 1 or not body.options['contact_cache']
+                or not self.settings.resolve(other)['contact_cache']
+                or isinstance(boxes[0], placement.HullBox) or isinstance(others[0], placement.HullBox)):
+            return first_hit(boxes, others, relative)
+        a, b = boxes[0], others[0]
+        # Cache only axes/radii. Positions, speeds, contact time and impulses
+        # are recomputed even when a resting pair shares its previous axes.
+        key = body.actor, other.actor
+        pose = a.axes, b.axes, a.half, b.half
+        entry = self.cache.get(key)
+        if entry and entry[0] == pose:
+            if self.settings.enabled():
+                stats = self.settings.stats
+                stats['cache_hits'] = stats.get('cache_hits', 0) + 1
+        else:
+            axes = axes_for(a.axes, b.axes)
+            entry = pose, axes, dict((n, a.radius(n)+b.radius(n)) for n in axes)
+        hit = cast(a, b, relative, axes=entry[1], radii=entry[2])
+        if hit:
+            self.next_cache[key] = entry
+        return hit
+
+    def angular_hit(self, body, boxes, others, relative):
+        spin = self.spins.get(body.actor, ZERO)
+        if not others or spin == ZERO or not body.options['angular_ccd']:
+            return None
+        shape = self.policy.shapes[body.kind]
+        turn = space.scale(spin, self.step)
+        arc = space.dot(turn, turn)**.5 * shape.radius
+        if arc < .01:
+            return None
+        pivot = center_of(shape, boxes[0])
+        reach = shape.radius + space.dot(relative, relative)**.5
+        if all(space.distance_sq(pivot, b.center) > (reach + space.dot(b.half, b.half)**.5)**2 for b in others):
+            return None
+        width = min(min(b.half) for b in boxes + others)
+        count = min(96, max(2, int(arc / max(.002, min(.03, width * .75))) + 1))
+        for i in range(1, count+1):
+            t = float(i)/count
+            shifted = tuple(rotated(boxes, pivot, relative, turn, t))
+            hit = first_hit(shifted, others, ZERO)
+            if hit:
+                return float(i-1)/count, hit[1], 0.
+        return None
+
     def transfer(self, body, box, boxes, velocity):
         support = None
         ignored = self.policy.ignore_pair(self.world, body)
-        for actor in self.actors(box, space.scale(velocity, self.step)):
+        actors = self.actors(box, space.scale(velocity, self.step))
+        if self.fast and body.options['relative_ccd']:
+            actors = sorted(self.fast.union(actors))
+        for actor in actors:
             if actor in ignored or actor == body.actor or actor not in self.world.props:
                 continue
             pair = frozenset((body.actor, actor))
@@ -275,7 +331,11 @@ class Neighbors(object):
             if base is not None:
                 speed = base
             relative = space.scale(space.subtract(velocity, speed), self.step)
-            hit = first_hit(boxes, others, relative)
+            hit = self.contact(body, other, boxes, others, relative)
+            if not hit:
+                hit = self.angular_hit(body, boxes, others, relative)
+                if hit and mode != SENSOR:
+                    self.spins[body.actor] = space.scale(self.spins[body.actor], hit[0])
             if not hit:
                 continue
             if events:
