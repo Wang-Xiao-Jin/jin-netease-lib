@@ -1,0 +1,158 @@
+# -*- coding: utf-8 -*-
+"""Use selectable sensors for resting props, with support and approach checks."""
+from itertools import product
+
+from netease_physics import geometry as placement, space
+from netease_physics.sweep import bounds
+
+CELL = 2
+FAR_SQ = 16 ** 2
+
+
+def cells(lower, upper):
+    return product(*(range(int(a // CELL), int(b // CELL) + 1) for a, b in zip(lower, upper)))
+
+
+def floor_cells(lower, upper):
+    # Include slabs, a neighbouring lip and the block directly under a level foot.
+    y = lower[1]
+    return tuple(product(range(int(lower[0] // 1), int(upper[0] // 1) + 1),
+                         range(int((y - 0.04) // 1), int((y + 0.01) // 1) + 1),
+                         range(int(lower[2] // 1), int(upper[2] // 1) + 1)))
+
+
+class Resting(object):
+    def __init__(self, world, policy):
+        self.policy = policy
+        self.world = world
+        self.buckets = {}
+        self.sequence = 0
+        self.viewers = ()
+        self.steps = {}
+
+    def begin(self, dimension):
+        step = self.steps[dimension] = self.steps.get(dimension, 0) + 1
+        if self.buckets and step % 10 == 1:
+            self.viewers = self.world.viewpoints()
+
+    def near(self, dimension, position):
+        return any(dim == dimension and eye and space.distance_sq(eye, position) <= FAR_SQ
+                   for dim, eye in self.viewers)
+
+    def support(self, body):
+        return tuple(self.world.blocks.GetBlockCollision(pos, body.dimension) for pos in body.floor_cells)
+
+    def settled(self, body, foot, rotation, base=None, sleeping=False):
+        step = self.steps.get(body.dimension, 0)
+        last = body.rest_sample
+        if not sleeping and (not last or space.distance_sq(last[1], foot) > 0.009 ** 2
+                             or abs(sum(a * b for a, b in zip(last[2], rotation))) < 0.99990
+                             or last[3] is not base):
+            body.rest_sample = step, foot, rotation, base
+            return False
+        axes = tuple(space.rotate(axis, rotation) for axis in placement.WORLD_AXES)
+        if max(abs(axis[1]) for axis in axes) < 0.99998:
+            return False
+        if not sleeping and step - last[0] < 2:
+            return False
+        if base is not None:
+            if not base.parked:
+                return False
+            self.park(body, foot, rotation, base)
+            return body.parked
+        half = self.policy.shapes[body.kind].half
+        center = space.add(foot, space.scale(axes[1], half[1]))
+        x, y, z = center
+        bottom = y - placement.Box(center, half, axes).radius((0, 1, 0))
+        cell = space.cell((x, bottom - 0.02, z))
+        floor = self.world.blocks.GetBlockCollision(cell, body.dimension)
+        if not floor or floor['min'] == floor['max']:
+            return False
+        low, high = floor['min'], floor['max']
+        if not (-0.04 <= bottom - high[1] <= 0.012 and low[0] <= x <= high[0] and low[2] <= z <= high[2]):
+            return False
+        body.rest_sample = None
+        self.park(body, foot, rotation)
+        return body.parked
+
+    def park(self, body, foot, rotation, base=None):
+        # A trigger has no floor contacts. If woken by a nearby actor between
+        # support checks it would fall through the floor, waking the whole pile.
+        gravity = self.world.enums.PxActorFlag.eDISABLE_GRAVITY
+        if not body.phys.SetActorFlag(gravity, True):
+            return
+        boxes = [placement.Box(*box) for box in self.policy.shapes[body.kind].boxes(foot, rotation)]
+        low, high = body.envelope = bounds(boxes)
+        body.floor_cells = floor_cells(low, high)
+        body.floor = self.support(body)
+        if not body.phys.PutToSleep():
+            body.phys.SetActorFlag(gravity, False)
+            return
+        body.rest_sample = None
+        body.parked = True
+        body.supporter = base
+        body.origin = foot
+        self.policy.parked(self.world, body, rotation)
+        body.buckets = tuple((body.dimension, cell) for cell in cells(low, high))
+        if not self.buckets:
+            self.viewers = self.world.viewpoints()
+        for key in body.buckets:
+            self.buckets.setdefault(key, set()).add(body)
+        self.sequence += 1
+        body.next_probe = self.steps.get(body.dimension, 0) + 1 + self.sequence % 5
+
+    def forget(self, body):
+        for key in body.buckets:
+            group = self.buckets[key]
+            group.discard(body)
+            if not group:
+                del self.buckets[key]
+        body.buckets = ()
+        body.parked = False
+        body.supporter = None
+
+    def sleeping(self, body):
+        base = body.supporter
+        if base is not None and (not base.parked or self.world.props.get(base.actor) is not base):
+            return not body.activate(self.world)
+        step = self.steps.get(body.dimension, 0)
+        if step < body.next_probe:
+            return True
+        body.next_probe = step + (5 if self.near(body.dimension, body.origin) else 15)
+        if body.floor == self.support(body):
+            if body.phys.IsSleeping():
+                return True
+            if (body.phys.GetLinearVelocity() == (0, 0, 0) and body.phys.GetAngularVelocity() == (0, 0, 0)
+                    and body.phys.PutToSleep()):
+                return True
+        return not body.activate(self.world)
+
+    def approach(self, dimension, lower, upper, exclude=None, support=None):
+        if not self.buckets:
+            return
+        for cell in cells(lower, upper):
+            for other in tuple(self.buckets.get((dimension, cell), ())):
+                if other is exclude or other is support:
+                    continue
+                low, high = other.envelope
+                if all(a <= d and b >= c for a, b, c, d in zip(lower, upper, low, high)):
+                    other.activate(self.world)
+
+    def changed(self, dimension, point):
+        self.approach(dimension, space.add(point, (-0.05,) * 3), space.add(point, (1.05,) * 3))
+
+    def moving(self, body, center, half, travel, arc, support=None):
+        if not self.buckets:
+            return
+        # Expanding every axis by the diagonal wakes unrelated bodies
+        # even when motion is negligible. Use the projected half sizes.
+        margin = arc + 0.02
+        lower = tuple(p - h - margin + min(0, d) for p, h, d in zip(center, half, travel))
+        upper = tuple(p + h + margin + max(0, d) for p, h, d in zip(center, half, travel))
+        self.approach(body.dimension, lower, upper, body, support)
+
+    def unsupported(self, body):
+        # If a lower prop leaves, the next one can start falling immediately.
+        low, high = body.envelope
+        self.approach(body.dimension, (low[0], high[1] - 0.04, low[2]),
+                      (high[0], high[1] + 0.04, high[2]), body)

@@ -1,0 +1,236 @@
+# -*- coding: utf-8 -*-
+from math import sqrt
+
+from netease_physics import geometry as placement, space
+from netease_physics.contacts import Neighbors
+from netease_physics.sweep import Terrain, ZERO, rotated
+
+MAX_SPIN = 24.0
+REST_SPEED = 1.8
+
+
+def slide(velocity, normal, pressure, friction, separating=()):
+    tangent = space.subtract(velocity, space.scale(normal, space.dot(velocity, normal)))
+    length = sqrt(space.dot(tangent, tangent))
+    if length < 1e-8:
+        return velocity
+    braking = min(1.0, friction * pressure / length)
+    for direction, limit in separating:
+        outward = space.dot(tangent, direction)
+        if outward > 0:
+            braking = min(braking, max(0., 1. - limit / outward))
+    return space.subtract(velocity, space.scale(tangent, braking))
+
+
+class Frame(object):
+    def __init__(self, world, dimension, step, policy, rest=None):
+        self.policy = policy
+        self.rest = rest
+        self.world = world
+        self.step = step
+        self.gravity = (0, -self.policy.gravity * step, 0)
+        self.terrain = Terrain(world.blocks, dimension)
+        self.neighbors = Neighbors(world, dimension, step, policy)
+        self.impacts = {}
+
+    def simulate(self, bodies, throws):
+        if self.step <= 0:
+            return
+        # Solve lower supports first, irrespective of entity insertion order.
+        # Parked props already provide a static contact without a pose read.
+        active = []
+        parked = []
+        for body in bodies:
+            if body.parked:
+                parked.append(body)
+                continue
+            foot = self.world.pos(body.actor)
+            release = throws.get(body.actor)
+            rotation = release.rotation if release and not release.launched else body.phys.GetQuaternion()
+            if foot and rotation:
+                height = foot[1] + space.up_axis(rotation)[1] * self.policy.shapes[body.kind].half[1]
+                active.append((height, body, foot, rotation))
+        for height, body, foot, rotation in sorted(active, key=lambda item: item[0]):
+            self.advance(body, throws, foot, rotation)
+        # A hit re-enables gravity immediately. Process the parked set last
+        # so newly awake bodies get their floor constraint in this same step.
+        for body in parked:
+            self.advance(body, throws)
+
+    def advance(self, body, throws, foot=None, rotation=None):
+        # A paused PhysX update cannot consume a queued blast or launch.
+        if self.step <= 0:
+            return
+        actor, phys = body.actor, body.phys
+        release = throws.get(actor)
+        if body.parked and not release and body.rest.sleeping(body):
+            lower, upper = body.envelope
+            center = space.scale(space.add(lower, upper), 0.5)
+            bounds = placement.Box(center, space.scale(space.subtract(upper, lower), 0.5))
+            if not self.neighbors.approaching(body, bounds) or not body.activate(self.world):
+                return
+        launch = release and not release.launched
+        pending = body.take_pending()
+        link = self.policy.link(self.world, body)
+        host = link.host if link else None
+        sleeping = not release and pending == ZERO and phys.IsSleeping()
+        foot = foot or self.world.pos(actor)
+        rotation = rotation or (release.rotation if launch else phys.GetQuaternion())
+        if not foot or not rotation:
+            return
+        if sleeping and not self.policy.active(body) and not link:
+            if body.rest is None:
+                return
+            if not body.restoring and body.rest.settled(body, foot, rotation, sleeping=True):
+                return
+            phys.WakeUp()
+        velocity = release.velocity if launch else ZERO if sleeping else phys.GetLinearVelocity()
+        if not velocity:
+            return
+        change = space.add(pending, self.gravity)
+        forecast = space.add(velocity, change)
+        spin = release.spin if launch else ZERO if sleeping else phys.GetAngularVelocity() or ZERO
+        radius = self.policy.shapes[body.kind].radius
+        pivot = space.add(foot, space.scale(space.up_axis(rotation), self.policy.shapes[body.kind].half[1]))
+        boxes = tuple(placement.Box(*box) for box in self.policy.shapes[body.kind].boxes(foot, rotation))
+        box = boxes[0] if len(boxes) == 1 else placement.Box(
+            pivot, self.policy.shapes[body.kind].half, boxes[0].axes)
+        ignored = release.thrower if release and release.inside_thrower(self.world, body, box) else None
+        response = self.neighbors.push(body, box, forecast, host or ignored, boxes)
+        moving, support = self.neighbors.transfer(body, box, boxes, response)
+        base = support[1] if support else None
+        if (self.rest is not None and self.rest.buckets
+                and (pending != ZERO or space.dot(velocity, velocity) > 0.01 ** 2
+                     or space.dot(spin, spin) > 0.01 ** 2)):
+            half = tuple(box.radius(axis) for axis in placement.WORLD_AXES)
+            arc = min(radius * 2, sqrt(space.dot(spin, spin)) * radius * self.step)
+            self.rest.moving(body, pivot, half, space.scale(forecast, self.step), arc, base)
+        if (not release and not link and not self.policy.active(body) and body.rest is not None
+                and not body.restoring and pending == ZERO and moving == forecast
+                and space.dot(velocity, velocity) < 0.32 ** 2 and space.dot(spin, spin) < 0.65 ** 2):
+            if body.rest.settled(body, foot, rotation, base):
+                return
+        else:
+            body.rest_sample = None
+        corrected, angular = (moving, spin) if host else self.limit(body, boxes, pivot, moving, spin, support)
+        if launch or corrected != forecast:
+            value = velocity if corrected == forecast else space.subtract(corrected, change)
+            if not phys.SetLinearVelocity(value):
+                return
+        if launch or angular != spin:
+            phys.SetAngularVelocity(angular)
+        if release:
+            release.launched = True
+            if ignored is None:
+                throws.pop(actor, None)
+
+    def limit(self, body, boxes, pivot, velocity, spin, support=None):
+        propelled = self.policy.propelled(body)
+        static, friction, restitution = self.policy.shapes[body.kind].material
+        separating = self.neighbors.separating.get(body.actor, ())
+        bearing = False
+        penetration = 0.0
+        if support:
+            (fraction, normal, depth), base, speed = support
+            relative = space.subtract(velocity, speed)
+            closing = max(0.0, -relative[1])
+            # Only traverse the actual gap. Cancel the entire remaining
+            # normal speed, including gravity, instead of sharing it by mass.
+            lift = min(3.0, max(0.0, depth) * 0.6 / self.step)
+            relative = space.add(relative, (0, closing * (1.0 - fraction) + lift, 0))
+            if fraction <= 0.025:
+                relative = slide(relative, placement.UP, closing, friction, separating)
+            velocity = space.add(speed, relative)
+            bearing = True
+            if closing * fraction > 0:
+                self.impacts.setdefault(body, []).append((placement.UP, speed[1]))
+        hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
+                                           space.scale(spin, self.step), flight=propelled)
+        if hits and propelled:
+            self.policy.terrain_hit(self.world, body)
+        for fraction, normal, depth in hits:
+            closing = -space.dot(velocity, normal)
+            if closing <= 0:
+                continue
+            allowed = max(0.0, closing * fraction - placement.EPSILON / self.step)
+            velocity = space.add(velocity, space.scale(normal, closing - allowed))
+            if fraction <= 0.025:
+                velocity = slide(velocity, normal, closing, friction, separating if normal[1] > 0.999 else ())
+            if normal[1] > 0.999 and not propelled:
+                bearing = True
+                penetration = depth
+                # PhysX damping can leave the low edge slightly below the
+                # plane after a turn. Resolve that error on the next step.
+                if depth:
+                    velocity = space.add(velocity, (0, min(0.75, depth * 0.8 / self.step), 0))
+            else:
+                spin = space.scale(spin, max(0.0, 1.0 - static * self.step * 6.0))
+            outgoing = restitution * closing if closing > REST_SPEED else 0.0
+            if allowed or outgoing:
+                self.impacts.setdefault(body, []).append((normal, outgoing))
+        if bearing:
+            velocity, spin = self.balance(body, boxes, pivot, velocity, spin, static, penetration)
+            self.neighbors.grounded[body.actor] = velocity
+        elif turn < 1.0:
+            spin = space.scale(spin, turn)
+        return velocity, spin
+
+    def balance(self, body, boxes, pivot, velocity, spin, friction, penetration):
+        # Trigger shapes have no native contact torque. The upward reaction
+        # acts at the low edge, not at the centre of the falling prop.
+        radius = self.policy.shapes[body.kind].radius
+        low = min(box.center[1] - box.radius(placement.UP) for box in boxes)
+        arms = []
+        for box in boxes:
+            if box.center[1] - box.radius(placement.UP) > low + placement.EPSILON:
+                continue
+            arm = space.subtract(box.center, pivot)
+            for axis, half in zip(box.axes, box.half):
+                if abs(axis[1]) > 0.005:
+                    arm = space.add(arm, space.scale(axis, -half if axis[1] > 0 else half))
+            arms.append(arm)
+        arm = tuple(sum(values) / float(len(arms)) for values in zip(*arms))
+        inertia = radius * radius / 3.0 + space.dot(arm, arm)
+        torque = space.scale(space.cross(arm, placement.UP), self.policy.gravity * self.step / inertia)
+        spin = space.scale(space.add(spin, torque), max(0.0, 1.0 - friction * self.step * 6.0))
+        # Dissipate low-energy rocking as a face comes down. High angular
+        # momentum can still carry the body over the next edge.
+        axis = max(boxes[0].axes, key=lambda a: abs(a[1]))
+        error = space.cross(axis, placement.UP)
+        if axis[1] < 0:
+            error = space.scale(error, -1)
+        tilt = sqrt(space.dot(error, error))
+        speed = sqrt(spin[0] ** 2 + spin[2] ** 2)
+        if (tilt < 0.15 and speed ** 2 * radius < self.policy.gravity
+                and ((speed < 0.05 and tilt < 0.005) or space.dot(error, spin) * self.step >= tilt * tilt > 0)):
+            spin = (error[0] / self.step, spin[1], error[2] / self.step)
+        if space.dot(spin, spin) < 1e-10:
+            return velocity, ZERO
+        turn = space.scale(spin, self.step)
+        # Let the centre rise/fall with the rotating contact. A floor must
+        # not suppress the entire angular velocity on the first overlap.
+        def rise(fraction):
+            return low - min(box.center[1] - box.radius(placement.UP)
+                             for box in rotated(boxes, pivot, ZERO, turn, fraction))
+        lift = rise(1.0)
+        travel = space.add(space.scale(velocity, self.step), (0, lift, 0))
+        fraction = self.terrain.roll_limit(boxes, pivot, travel, turn, radius, low + penetration)
+        if fraction < 1.0:
+            spin = space.scale(spin, fraction)
+            lift = rise(fraction)
+        return space.add(velocity, (0, lift / self.step, 0)), spin
+
+    def finish(self):
+        for body, hits in self.impacts.items():
+            if self.world.props.get(body.actor) is not body:
+                continue
+            velocity = body.phys.GetLinearVelocity()
+            if not velocity:
+                continue
+            result = velocity
+            for normal, outgoing in hits:
+                speed = space.dot(result, normal)
+                if speed <= 1e-5:
+                    result = space.add(result, space.scale(normal, outgoing - speed))
+            if result != velocity:
+                body.phys.SetLinearVelocity(result)

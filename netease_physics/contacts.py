@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+from itertools import product
+
+from netease_physics import geometry as placement, space
+from netease_physics.sweep import ZERO, axis_box, cast
+
+SKIN = 0.015
+CELL_SIZE = 4
+PASSIVE = ('minecraft:item', 'minecraft:xp_orb', 'minecraft:area_effect_cloud')
+
+
+def external(factory, actor, step):
+    phys = factory.CreatePhysx(actor)
+    custom = phys.IsDefaultPxActor() is False
+    bounds = placement.entity_bounds(factory, actor)
+    if custom:
+        velocity = phys.GetLinearVelocity() or ZERO
+        if not bounds:
+            foot = factory.CreatePos(actor).GetFootPos()
+            bounds = (foot, foot) if foot else None
+    elif bounds:
+        motion = factory.CreateActorMotion(actor).GetMotion()
+        velocity = space.scale(motion, 1.0 / step) if isinstance(motion, (tuple, list)) else ZERO
+    else:
+        return None, ZERO
+    return axis_box(*bounds) if bounds else None, velocity
+
+
+def first_hit(boxes, targets, travel, skin=0.0):
+    closest = None
+    for box in boxes:
+        for target in targets:
+            hit = cast(box, target, travel, skin)
+            if hit and (not closest or hit[0] < closest[0] or (hit[0] == closest[0] and hit[2] > closest[2])):
+                closest = hit
+    return closest
+
+
+def correction(hit, velocity, speed, step):
+    fraction, normal, depth = hit
+    relative = space.dot(space.subtract(velocity, speed), normal)
+    separation = min(3.0, max(0.0, depth) * 0.6 / step)
+    return max(0.0, separation - relative * (1.0 - fraction))
+
+
+class Neighbors(object):
+    def __init__(self, world, dimension, step, policy):
+        self.policy = policy
+        self.passive = policy.ignored.union(PASSIVE)
+        self.world = world
+        self.dimension = dimension
+        self.step = step
+        self.cells = {}
+        self.ordinary = {}
+        self.props = {}
+        self.pairs = set()
+        self.grounded = {}
+        self.separating = {}
+
+    def cell_actors(self, key):
+        if key not in self.cells:
+            low = tuple(value * CELL_SIZE - 2 for value in key)
+            high = tuple((value + 1) * CELL_SIZE + 2 for value in key)
+            actors = self.world.game.GetEntitiesInSquareArea(None, low, high, self.dimension) or ()
+            self.cells[key] = tuple(actors)
+        return self.cells[key]
+
+    def actors(self, box, travel):
+        radius = space.dot(box.half, box.half) ** 0.5
+        if radius + max(map(abs, travel)) <= 1.0:
+            return self.cell_actors(tuple(int(value // CELL_SIZE) for value in box.center))
+        start = tuple(int((pos - radius + min(0, delta)) // CELL_SIZE) for pos, delta in zip(box.center, travel))
+        end = tuple(int((pos + radius + max(0, delta)) // CELL_SIZE) for pos, delta in zip(box.center, travel))
+        if start == end:
+            return self.cell_actors(start)
+        actors = set()
+        for key in product(*(range(low, high + 1) for low, high in zip(start, end))):
+            actors.update(self.cell_actors(key))
+        return sorted(actors)
+
+    def entity(self, actor):
+        if actor not in self.ordinary:
+            if self.world.factory.CreateEngineType(actor).GetEngineTypeStr() in self.passive:
+                self.ordinary[actor] = None, ZERO
+            else:
+                self.ordinary[actor] = external(self.world.factory, actor, self.step)
+        return self.ordinary[actor]
+
+    def prop(self, actor):
+        if actor not in self.props:
+            prop = self.world.props[actor]
+            foot = self.world.pos(actor)
+            boxes = ()
+            rotation = self.policy.rotation(prop) if foot else None
+            if rotation:
+                parts = self.policy.shapes[prop.kind].boxes(foot, rotation)
+                boxes = tuple(placement.Box(*box) for box in parts)
+            self.props[actor] = boxes, prop.phys.GetLinearVelocity() or ZERO
+        return self.props[actor]
+
+    def incoming(self, body, box, boxes, velocity, ignored):
+        for actor in self.actors(box, space.scale(velocity, self.step)):
+            if actor in self.world.props or actor in (ignored, body.actor, self.policy.ignore_actor(body)):
+                continue
+            other, speed = self.entity(actor)
+            if not other:
+                continue
+            relative = space.scale(space.subtract(velocity, speed), self.step)
+            if any(abs(a - b) > half + box.radius(axis) + abs(delta) + SKIN
+                   for a, b, half, axis, delta in zip(box.center, other.center, other.half, placement.WORLD_AXES, relative)):
+                continue
+            hit = first_hit(boxes, (other,), relative, SKIN)
+            if hit:
+                yield hit, speed, actor
+
+    def approaching(self, body, box):
+        return any(space.dot(hit[1], speed) > 0.01 for hit, speed, actor in
+                   self.incoming(body, box, (box,), ZERO, None))
+
+    def push(self, body, box, velocity, ignored, parts=None):
+        for hit, speed, actor in sorted(self.incoming(body, box, parts or (box,), velocity, ignored),
+                                        key=lambda contact: contact[0][0]):
+            amount = correction(hit, velocity, speed, self.step)
+            if amount:
+                velocity = space.add(velocity, space.scale(hit[1], amount))
+            if self.policy.active(body):
+                self.policy.impact(self.world, body, actor)
+        return velocity
+
+    def transfer(self, body, box, boxes, velocity):
+        support = None
+        ignored = self.policy.ignore_pair(self.world, body)
+        for actor in self.actors(box, space.scale(velocity, self.step)):
+            if actor in ignored or actor == body.actor or actor not in self.world.props:
+                continue
+            pair = frozenset((body.actor, actor))
+            if pair in self.pairs:
+                continue
+            others, speed = self.prop(actor)
+            other = self.world.props[actor]
+            fixed = self.policy.fixed(other)
+            base = ZERO if fixed or other.parked else self.grounded.get(actor)
+            if base is not None:
+                speed = base
+            relative = space.scale(space.subtract(velocity, speed), self.step)
+            hit = first_hit(boxes, others, relative)
+            if not hit:
+                continue
+            # The upper body resolves a bearing contact after the lower one's
+            # ground constraint. Do not consume this pair from underneath.
+            if hit[1][1] < -0.999 and velocity[1] <= 0 and not (self.policy.active(body) or self.policy.active(other)):
+                continue
+            self.pairs.add(pair)
+            if self.policy.active(body):
+                self.policy.impact(self.world, body, actor)
+            if self.policy.active(other):
+                self.policy.impact(self.world, other, body.actor)
+            amount = correction(hit, velocity, speed, self.step)
+            if not amount:
+                continue
+            if abs(hit[1][1]) < 0.001:
+                if hit[2] <= placement.EPSILON:
+                    # Ignore roundoff at a shared edge, but retain a real impact.
+                    amount = max(0., -space.dot(relative, hit[1]) * (1. - hit[0]) / self.step)
+                    if amount < 0.001:
+                        continue
+                else:
+                    # Floor friction must not eat the whole depenetration
+                    # velocity and leave this pair pushing on every step.
+                    speed_limit = min(3., hit[2] * 0.6 / self.step)
+                    self.separating.setdefault(body.actor, []).append((hit[1], speed_limit))
+                    self.separating.setdefault(actor, []).append((space.scale(hit[1], -1), speed_limit))
+            if base is not None and hit[1][1] > 0.999 and not self.policy.active(body):
+                if support is None or hit[0] < support[0][0]:
+                    support = hit, other, base
+                continue
+            if fixed:
+                velocity = space.add(velocity, space.scale(hit[1], amount))
+                continue
+            mass, other_mass = body.phys.GetMass(), other.phys.GetMass()
+            if not mass or not other_mass or min(mass, other_mass) <= 0:
+                continue
+            delta = space.scale(hit[1], amount / (mass + other_mass))
+            point = None
+            if other.parked and abs(hit[1][1]) < 0.5:
+                # Hitting the end of a resting body must also give it a moment
+                # about its centre. Use the actual parts, including hollow walls.
+                source = space.add(box.center, space.scale(relative, hit[0]))
+                points = (placement.nearest_point(source, part.center, part.half, part.axes)
+                          for part in others)
+                point = min(points, key=lambda value: space.distance_sq(source, value))
+            if other.impulse(self.world, space.scale(delta, -mass), point):
+                velocity = space.add(velocity, space.scale(delta, other_mass))
+                self.props.pop(actor, None)
+        return velocity, support
