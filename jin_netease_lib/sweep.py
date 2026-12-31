@@ -195,12 +195,39 @@ def rotation_bounds(limits, pivot, turn, radius):
     return tuple(extended_low), tuple(extended_high)
 
 
+def floor_descent(boxes, obstacles, limits, travel, turn):
+    """Exact vertical contact on an upright box over a level floor."""
+    if (len(boxes) != 1 or travel[1] >= -TINY or travel[0] or travel[2] or turn[0] or turn[2]):
+        return None
+    box = boxes[0]
+    if (isinstance(box, placement.HullBox) or box.axes[1] != placement.UP or
+            box.axes[0][1] or box.axes[2][1]):
+        return None
+    # The uppermost plane must support the projection of the centre.
+    # Never use this path for overhangs, side walls or penetration.
+    top = -float('inf')
+    supported = False
+    for obstacle in obstacles:
+        height = obstacle.center[1] + obstacle.half[1]
+        if height > top:
+            top, supported = height, False
+        if height == top and not supported:
+            supported = (abs(box.center[0]-obstacle.center[0]) < obstacle.half[0]-TINY and
+                         abs(box.center[2]-obstacle.center[2]) < obstacle.half[2]-TINY)
+    if supported and limits[0][1] >= top:
+        fraction = (top-limits[0][1]) / travel[1]
+        if fraction < 1. - TINY:
+            return fraction, placement.UP, 0.
+    return None
+
+
 class Terrain(object):
     def __init__(self, blocks, dimension):
         self.blocks = blocks
         self.dimension = dimension
         self.cache = {}
         self.fast_sweep = True
+        self.axes_cache = {}
         self.angular_ccd = True
 
     def candidates(self, limits, travel):
@@ -257,7 +284,20 @@ class Terrain(object):
         obstacles = tuple(self.candidates(region, travel))
         if not obstacles:
             return [], 1.0
-        axes = axes_for(boxes[0].axes, placement.WORLD_AXES)
+        if self.fast_sweep and not flight:
+            floor = floor_descent(boxes, obstacles, limits, travel, turn)
+            if floor:
+                return [floor], 1.
+        basis = boxes[0].axes
+        if self.fast_sweep:
+            # Callers may supply lists for either the frame or its axes.
+            if not isinstance(basis, tuple) or any(isinstance(axis, list) for axis in basis):
+                basis = tuple(tuple(axis) for axis in basis)
+            if basis not in self.axes_cache:
+                self.axes_cache[basis] = axes_for(basis, placement.WORLD_AXES)
+            axes = self.axes_cache[basis]
+        else:
+            axes = axes_for(basis, placement.WORLD_AXES)
         hits = []
         limited = travel
         for unused in range(3):

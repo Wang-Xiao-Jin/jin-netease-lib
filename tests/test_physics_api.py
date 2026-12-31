@@ -418,6 +418,51 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(a.parked)
         self.assertFalse(b.parked)
 
+    def test_flat_descent_matches_full_cast_and_does_not_snap_edges(self):
+        from jin_netease_lib import geometry as g, sweep
+        from math import sin, cos
+        terrain = sweep.Terrain(self.scene, 0)
+        self.scene.solid.add((0,0,0))
+        for yaw in (0.,.32,.71,1.25):
+            axes = ((cos(yaw),0.,sin(yaw)),g.UP,(-sin(yaw),0.,cos(yaw)))
+            for x in (.5, .99, 1.02, 1.8):
+                for low in (.99,1.,1.001,1.2):
+                    box = g.Box((x,low+.4,.5),(.3,.4,.3),axes)
+                    args = ((box,),box.center,(0.,-.1,0.),(0.,.1,0.))
+                    terrain.fast_sweep = False
+                    old, old_turn = terrain.contacts(*args)
+                    terrain.fast_sweep = True
+                    hits, turn = terrain.contacts(*args)
+                    self.assertEqual(old_turn,turn)
+                    self.assertEqual(len(old),len(hits))
+                    for a,b in zip(old,hits):
+                        self.assertEqual(a[1],b[1])
+                        self.assertAlmostEqual(a[0],b[0])
+                        self.assertAlmostEqual(a[2],b[2])
+
+    def test_pose_cache_and_planar_sweep_are_conservative(self):
+        from jin_netease_lib.contacts import Neighbors, planar_bounds, reachable
+        from jin_netease_lib import space
+        from random import Random
+        n = Neighbors(self.world,0,.05,self.world.policy)
+        a = self.create()
+        q = a.phys.rotation
+        initial = n.colliders(a, a.phys.pos, q)
+        self.assertIs(n.colliders(a, a.phys.pos, q), initial)
+        self.assertIsNot(n.colliders(a, (1.,1.,1.), q), initial)
+        r = Random(121)
+        def v():
+            return tuple(r.uniform(-2.,2.) for k in range(3))
+        for unused in range(500):
+            b = v()
+            one = ((0.,0.,0.), (1.,1.,1.))
+            two = (b, space.add(b, (1.,1.,1.)))
+            first, second = v(), v()
+            if reachable(one,two,space.subtract(first,second)):
+                l = planar_bounds(one,first,1.)
+                h = planar_bounds(two,second,1.)
+                self.assertTrue(l[1]>=h[0] and l[0]<=h[1] and l[3]>=h[2] and l[2]<=h[3])
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

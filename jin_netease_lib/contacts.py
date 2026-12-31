@@ -155,6 +155,13 @@ def turn_envelope(boxes, pivot, turn):
     return space.subtract(low, pad), space.add(high, pad)
 
 
+def planar_bounds(envelope, velocity, dt):
+    low, high = envelope
+    dx, dz = velocity[0]*dt, velocity[2]*dt
+    return (low[0]+min(0.,dx)-1e-7, high[0]+max(0.,dx)+1e-7,
+            low[2]+min(0.,dz)-1e-7, high[2]+max(0.,dz)+1e-7)
+
+
 def reachable(moving, target, travel):
     """Travel is relative translation. Touching remains a candidate."""
     low, high = moving
@@ -181,6 +188,8 @@ class Neighbors(object):
         self.cells = {}
         self.external_cells = {}
         self.envelopes = {}
+        self.poses = {}
+        self.horizontal = {}
         self.ordinary = {}
         self.props = {}
         self.pairs = set()
@@ -243,6 +252,16 @@ class Neighbors(object):
                 self.ordinary[actor] = external(self.world.factory, actor, self.step)
         return self.ordinary[actor]
 
+    def colliders(self, body, foot, rotation):
+        cached = self.poses.get(body.actor)
+        if cached and cached[0] == foot and cached[1] == rotation:
+            return cached[2]
+        boxes = self.policy.shapes[body.kind].colliders(foot, rotation)
+        self.poses[body.actor] = foot, rotation, boxes
+        self.envelopes.pop(body.actor, None)
+        self.horizontal.pop(body.actor, None)
+        return boxes
+
     def prop(self, actor):
         if actor not in self.props:
             prop = self.world.props[actor]
@@ -250,7 +269,7 @@ class Neighbors(object):
             boxes = ()
             rotation = self.policy.rotation(prop) if foot else None
             if rotation:
-                boxes = self.policy.shapes[prop.kind].colliders(foot, rotation)
+                boxes = self.colliders(prop, foot, rotation)
             self.props[actor] = boxes, prop.phys.GetLinearVelocity() or ZERO
         return self.props[actor]
 
@@ -347,9 +366,24 @@ class Neighbors(object):
         prune = body.options['swept_bounds']
         if self.fast and body.options['relative_ccd']:
             actors = sorted(self.fast.union(actors))
+        # Project the XZ part once per body. This is a subset of reachable():
+        # falling and stationary candidates can be rejected before rule lookup.
+        planar = None
+        if prune and len(actors) >= 8:
+            pivot = center_of(self.policy.shapes[body.kind], boxes[0])
+            spin = self.spins.get(body.actor, ZERO)
+            moving = turn_envelope(boxes, pivot, space.scale(spin, self.step))
+            planar = planar_bounds(moving, velocity, self.step)
         for actor in actors:
             if actor in ignored or actor == body.actor or actor not in self.world.props:
                 continue
+            if planar:
+                entry = self.horizontal.get(actor)
+                if entry and entry[0] is self.grounded.get(actor):
+                    area = entry[1]
+                    if (planar[1] < area[0] or planar[0] > area[1] or
+                            planar[3] < area[2] or planar[2] > area[3]):
+                        continue
             pair = frozenset((body.actor, actor))
             if pair in self.pairs or pair in self.policy.exclusions:
                 continue
@@ -380,6 +414,11 @@ class Neighbors(object):
                 # velocity but cannot change the sampled pose mid-step.
                 if actor not in self.envelopes:
                     self.envelopes[actor] = bounds(others)
+                if planar and (not entry or entry[0] is not self.grounded.get(actor)):
+                    # Include zero travel as well as the current velocity so
+                    # a newly parked body remains inside the interval.
+                    self.horizontal[actor] = (self.grounded.get(actor),
+                                              planar_bounds(self.envelopes[actor], speed, self.step))
                 if not reachable(moving, self.envelopes[actor], relative):
                     continue
             hit = self.contact(body, other, boxes, others, relative)
@@ -422,6 +461,9 @@ class Neighbors(object):
                     support = hit, other, base
                 continue
             velocity = self.respond(body, boxes, velocity, other, others, speed, hit, amount, fixed)
+            # Both linear and angular velocities may have changed.
+            planar = moving = None
+            self.horizontal.pop(body.actor, None)
         return velocity, support
 
     def respond(self, body, boxes, velocity, other, others, speed, hit, amount, fixed):
@@ -464,6 +506,7 @@ class Neighbors(object):
             if not other.impulse(self.world, space.scale(n, -impulse / mb), target, contact=True):
                 return velocity
             self.props.pop(other.actor, None)
+            self.horizontal.pop(other.actor, None)
         self.record(body, point, n, impulse)
         if not fixed:
             self.record(other, point, space.scale(n, -1), impulse)

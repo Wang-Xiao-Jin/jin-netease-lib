@@ -215,7 +215,7 @@ class Frame(object):
         shape = self.policy.shapes[body.kind]
         pivot = space.add(foot, space.rotate(shape.center, rotation)) if shape.custom_center else space.add(
             foot, space.scale(space.up_axis(rotation), shape.half[1]))
-        boxes = shape.colliders(foot, rotation)
+        boxes = self.neighbors.colliders(body, foot, rotation)
         if fields:
             sample = self.policy.medium(body, pivot) if self.policy.medium else {}
             forecast = space.add(forecast, field_delta(shape, phys.GetMass(), boxes, velocity,
@@ -375,6 +375,8 @@ class Frame(object):
         # Let the centre rise/fall with the rotating contact. A floor must
         # not suppress the entire angular velocity on the first overlap.
         def rise(fraction):
+            if not turn[0] and not turn[2]:
+                return 0.
             return low - min(box.center[1] - box.radius(placement.UP)
                              for box in rotated(boxes, pivot, ZERO, turn, fraction))
         lift = rise(1.0)
