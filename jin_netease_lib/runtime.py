@@ -28,6 +28,7 @@ class Body(object):
         self.options_epoch = -1
         self.gravity_disabled = False
         self.owner = None
+        self.anchored = False
         self.actor, self.kind, self.dimension = actor, kind, dimension
         self.phys = phys
         self.rest = rest
@@ -112,6 +113,8 @@ class Body(object):
 class Physics(object):
     """Own a registry per level. Call before/after once per dimension and step."""
     def __init__(self, factory, level, enums, policy, viewpoints=tuple):
+        self.level = level
+        self.joints = set()
         self.factory = factory
         self.blocks = factory.CreateBlockInfo(level)
         self.game = factory.CreateGame(level)

@@ -143,3 +143,35 @@ class ApiTest(unittest.TestCase):
         self.tick()
         self.assertEqual(a.phys.spin, (0., 0., 0.))
         self.assertTrue(hasattr(b.phys, 'force'))
+
+    def test_world_joint_and_support_loss(self):
+        class Joints(object):
+            active = False
+            def CreateFixedJoint(self, a, b, p, q):
+                self.active = True
+                return 0
+            def GetJointFrames(self, key):
+                return {'active': True} if self.active else None
+            def DestroyJoint(self, key):
+                self.active = False
+                return True
+        b = self.create()
+        joints = self.scene.actors[0] = Joints()
+        self.scene.solid.add((0, 2, 0))
+        j = self.world.attach_to_block(b, (0, 2, 0), (.5, 3., .5), (0, 1, 0))
+        self.assertTrue(b.anchored and joints.active)
+        self.assertFalse(b.apply_impulse_at_center((1., 0., 0.)))
+        j.configure(False)
+        self.assertFalse(b.anchored or joints.active)
+        j.configure(True)
+        self.scene.solid.clear()
+        self.scene.GetEntitiesInSquareArea = lambda *a: ['box']
+        self.tick()
+        self.assertFalse(b.anchored or joints.active)
+        self.assertNotIn(j, self.world.joints)
+
+    def test_invalid_support_and_failed_joint_leave_no_handles(self):
+        b = self.create()
+        self.scene.actors[0] = object()
+        self.assertRaises(ValueError, self.world.attach_to_block, b, (0, 2, 0), (.5, 3., .5), (0, 1, 0))
+        self.assertFalse(self.world.joints)

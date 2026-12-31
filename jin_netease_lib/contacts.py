@@ -244,7 +244,7 @@ class Neighbors(object):
             if actor in ignored or actor == body.actor or actor not in self.world.props:
                 continue
             pair = frozenset((body.actor, actor))
-            if pair in self.pairs:
+            if pair in self.pairs or pair in self.policy.exclusions:
                 continue
             other = self.world.props[actor]
             mode, events = self.settings.rule(body, self.settings.layer(other), BOTH)

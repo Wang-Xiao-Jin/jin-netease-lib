@@ -44,6 +44,7 @@ class Policy(object):
     """Create one policy per world. Override only the hooks a game needs."""
     def __init__(self, shapes, gravity, ignored=()):
         self.settings = Settings()
+        self.exclusions = set()
         self.shapes = dict(shapes)
         self.gravity = float(gravity)
         if self.gravity <= 0 or isnan(self.gravity) or isinf(self.gravity):
@@ -54,7 +55,7 @@ class Policy(object):
         return body.phys.GetQuaternion()
 
     def fixed(self, body):
-        return False
+        return body.anchored
 
     def link(self, world, body):
         return None
