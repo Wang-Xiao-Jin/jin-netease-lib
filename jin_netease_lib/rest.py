@@ -96,6 +96,7 @@ class Resting(object):
         body.rest_sample = None
         body.parked = True
         body.supporter = base
+        body.support_epoch = self.policy.settings.epoch
         body.origin = foot
         self.policy.parked(self.world, body, rotation)
         body.buckets = tuple((body.dimension, cell) for cell in cells(low, high))
@@ -121,6 +122,18 @@ class Resting(object):
         if base is not None and (not base.parked or self.world.props.get(base.actor) is not base):
             return not body.activate(self.world)
         step = self.steps.get(body.dimension, 0)
+        # Selection, statistics and another body's overrides need no wake.
+        # A ray query may already have updated options_epoch, so track the
+        # support decision independently and retry failed wake operations.
+        cfg = self.policy.settings
+        if body.support_epoch != cfg.epoch:
+            if base is None:
+                supported = cfg.rule(body, 'block', A_ONLY)[0] == A_ONLY
+            else:
+                supported = cfg.rule(body, cfg.layer(base), BOTH)[0] in (BOTH, A_ONLY)
+            if not supported:
+                return not body.activate(self.world)
+            body.support_epoch = cfg.epoch
         if step < body.next_probe:
             return True
         body.next_probe = step + (5 if self.near(body.dimension, body.origin) else 15)

@@ -387,6 +387,37 @@ class ApiTest(unittest.TestCase):
         self.scene.actors['new'] = Actor((.5,3.,.5))
         self.assertIn('new', Neighbors(self.world, 0, .05, self.world.policy).external_cell(key))
 
+    def test_query_change_keeps_bodies_asleep_and_disabling_floor_wakes(self):
+        self.scene.solid.add((0, 2, 0))
+        self.scene.solid.add((2, 2, 0))
+        a = self.create()
+        b = self.create('b', (2.5,3.,.5))
+        for body in (a,b):
+            self.world.policy.settings.resolve(body)
+            self.world.rest.park(body, body.phys.pos, body.phys.rotation)
+        a.configure(query_mask=4)
+        self.tick()
+        self.assertTrue(a.parked and b.parked)
+        self.assertEqual(a.options['query_mask'], 4)
+        self.world.pair('prop','block',px.IGNORE)
+        self.tick()
+        self.assertFalse(a.parked or b.parked)
+
+    def test_disable_support_even_if_raycast_refreshed_settings(self):
+        self.world.define('stand', px.Box((.5,1.,.5)), layer='stand')
+        self.scene.actors['base'] = Actor((.5,2.,.5))
+        a = self.world.attach('base', 0, 'stand')
+        b = self.create()
+        self.scene.solid.add((0, 1, 0))
+        self.world.rest.park(a, a.phys.pos, a.phys.rotation)
+        self.world.rest.park(b, b.phys.pos, b.phys.rotation, a)
+        self.world.pair('prop', 'stand', px.IGNORE)
+        self.world.policy.settings.flush()
+        self.world.raycast(((0.,3.5,.5),(1.,0.,0.),2.),0)
+        self.tick()
+        self.assertTrue(a.parked)
+        self.assertFalse(b.parked)
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False

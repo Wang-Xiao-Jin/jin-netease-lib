@@ -174,11 +174,10 @@ class Frame(object):
         if self.step <= 0:
             return
         actor, phys = body.actor, body.phys
-        changed = body.options_epoch >= 0 and body.options_epoch != self.settings.epoch
         options = self.settings.resolve(body)
         fields = options['air_drag'] or options['water_drag'] or options['buoyancy']
         disabled = not options['gravity_enabled']
-        if disabled != body.gravity_disabled or (body.parked and (fields or changed or not options['sleep'])):
+        if disabled != body.gravity_disabled or (body.parked and (fields or not options['sleep'])):
             if not body.activate(self.world):
                 return
             if disabled != body.gravity_disabled:
