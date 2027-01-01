@@ -2,9 +2,9 @@
 
 网易《我的世界》基岩版 ModSDK 的 Python 物理与动态光照库。服务端碰撞、客户端补光可以独立使用，不依赖具体玩法模组。引擎 PhysX 负责积分，脚本在模拟前后处理地形、刚体接触和休眠。运行时代码兼容 Python 2.7，不依赖第三方 Python 包。项目由社区维护，与网易和 Mojang 无隶属关系。
 
-[集成实战](docs/integration.md) · [客户端补光示例](examples/client.py) · [光照实测与复测](docs/lighting-benchmark.md) · [服务端示例](examples/server.py) · [测试用例](tests/test_physics.py) · [MIT 许可证](LICENSE)
+[爆炸场与双体扫掠](docs/blast.md) · [集成实战](docs/integration.md) · [客户端补光示例](examples/client.py) · [光照实测与复测](docs/lighting-benchmark.md) · [服务端示例](examples/server.py) · [测试用例](tests/test_physics.py) · [MIT 许可证](LICENSE)
 
-当前源码版本 **0.3.0**。原项目 `netease-physics` 更名为 `jin-netease-lib`。从 0.1.0 升级时，将旧 Python 包 `netease_physics` 的导入改为 `jin_netease_lib`，不要同时装入旧版和新版。0.2.0 起包含点光，0.3.0 新增光束和射灯，升级时须同步脚本与着色器。
+当前源码版本 **0.4.0**。0.4.0 增加跨端爆炸场、双体扫掠，升级时同步 physics.py 与 sweep.py。原项目 `netease-physics` 更名为 `jin-netease-lib`。从 0.1.0 升级时，将旧 Python 包 `netease_physics` 的导入改为 `jin_netease_lib`，不要同时装入旧版和新版。0.2.0 起包含点光，0.3.0 新增光束和射灯，升级时须同步脚本与着色器。
 
 ## 能做什么
 

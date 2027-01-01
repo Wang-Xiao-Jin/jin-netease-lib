@@ -155,10 +155,10 @@ def cast(first, second, travel, skin=0.0, axes=None, radii=None):
 def rotated(boxes, pivot, travel, turn, fraction):
     angle = sqrt(space.dot(turn, turn))
     half_angle = 0.5 * angle * fraction
-    rotation = space.scale(turn, sin(half_angle) / angle) + (cos(half_angle),)
-    axes = tuple(space.rotate(axis, rotation) for axis in boxes[0].axes)
+    rotation = space.scale(turn, sin(half_angle) / angle if angle else 0.) + (cos(half_angle),)
     origin = space.add(pivot, space.scale(travel, fraction))
     for box in boxes:
+        axes = tuple(space.rotate(axis, rotation) for axis in box.axes)
         arm = space.rotate(space.subtract(box.center, pivot), rotation)
         if isinstance(box, placement.HullBox):
             yield box.rotated(space.add(origin, arm), axes, rotation)
@@ -374,3 +374,34 @@ def spin_limit(boxes, obstacles, pivot, travel, turn, arc, adaptive=True):
                     continue
                 return float(index - 1) / steps
     return 1.0
+
+
+def moving_cast(first, second, pivot, travel, turn, other_pivot, other_travel=ZERO, other_turn=ZERO):
+    """Sweep two moving compounds. Rotation vectors are world-axis radians. Return time and normal."""
+    first, second = tuple(first), tuple(second)
+    if not first or not second:
+        return None
+    relative = space.subtract(travel, other_travel)
+    angle = sqrt(space.dot(turn, turn))
+    other_angle = sqrt(space.dot(other_turn, other_turn))
+
+    def reach(parts, origin):
+        return max(sqrt(space.distance_sq(p.center, origin)) + sqrt(space.dot(p.half, p.half)) for p in parts)
+
+    arc = angle * reach(first, pivot) + other_angle * reach(second, other_pivot)
+    width = max(.002, min(.04, min(min(part.half) for part in first + second) * .5))
+    count = max(1, min(512, int(ceil(arc / width))))
+    step = space.scale(relative, 1. / count)
+    for index in range(count + 1):
+        t = float(index) / count
+        a = tuple(rotated(first, pivot, relative, turn, t))
+        b = tuple(rotated(second, other_pivot, ZERO, other_turn, t))
+        nearest = None
+        for left in a:
+            for right in b:
+                hit = cast(left, right, step if index < count else ZERO)
+                if hit and (nearest is None or hit[0] < nearest[0]):
+                    nearest = hit
+        if nearest:
+            return (index + nearest[0]) / count, nearest[1]
+    return None

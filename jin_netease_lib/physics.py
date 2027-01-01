@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Public physics API. No automatic event subscriptions."""
+from math import hypot, sqrt, radians
+
 from jin_netease_lib.model import Shape, Policy, vector, SoftBody, Sphere, Capsule, Convex
 from jin_netease_lib import space
 from jin_netease_lib.runtime import Physics
@@ -8,7 +10,7 @@ from jin_netease_lib.settings import (
     BEGIN, STAY, END, ATTACK, USE, PICK, PLACE)
 from jin_netease_lib.picking import ray_parts
 from jin_netease_lib.placement import fit_face, blocking_block, on_face
-from jin_netease_lib.sweep import cast, Terrain, ray_shape
+from jin_netease_lib.sweep import cast, Terrain, ray_shape, bounds, moving_cast
 
 NEW, ADOPT = 'new', 'adopt'
 Box = Shape
@@ -367,3 +369,88 @@ class World(Physics):
     before_step = before
     after_step = Physics.after
     remove = removed
+
+
+class BlastField(object):
+    """solid(neighbor_cell, inward_face) must ignore unloaded cells."""
+
+    def __init__(self, origin, power, scale=1., solid=None):
+        if not (0 <= power < float('inf') and 0 <= scale < float('inf')):
+            raise ValueError('Expected non-negative power and scale')
+        self.origin = vector(origin)
+        self.scale = scale
+        self.range = max(3.5, power * 1.4)
+        self.solid = solid
+        self._walls = None
+        self.rotation = min(2.2, power * .5) * scale
+        if power <= 1.2:
+            self.radial = .06 * power
+            self.lift = .17 * power / .6 if power <= .6 else .17 + .14 * (power - .6) / .6
+        elif power <= 3.:
+            t = (power - 1.2) / 1.8
+            self.radial, self.lift = .072 + .158 * t, .31 + .24 * t
+        else:
+            self.radial = min(.56, .23 + (power - 3.) * .24)
+            self.lift = min(1.2, .55 + (power - 3.) * .57)
+
+    def walls(self):
+        if self._walls is None:
+            cell = space.cell(self.origin)
+            self._walls = sum(1 for face in space.FACES if not face[1] and self.solid
+                              and self.solid(space.add(cell, face), space.scale(face, -1)))
+        return self._walls
+
+    def impulse(self, center, half, upward=1.):
+        x, _, z = space.subtract(center, self.origin)
+        factor = self.radial / max(.25, hypot(x, z))
+        base = (x * factor, self.lift * upward, z * factor)
+        return self.focus(center, half, base, 1.) if upward > 0 else space.scale(base, self.scale)
+
+    def focus(self, center, half, base, response=.5):
+        x, y, z = delta = space.subtract(center, self.origin)
+        proximity = max(0., 1. - sqrt(space.dot(delta, delta)) / 2.5)
+        if not proximity:
+            return space.scale(base, self.scale)
+        gap = hypot(max(0., abs(x) - half[0]), max(0., abs(z) - half[2]))
+        height = max(0., y)
+        below = min(1., height * 8.) * height / (max(.125, height) + gap)
+        gain = self.scale * (1. + proximity * response * (.1 + .05 * self.walls() + .2 * below))
+        lateral = 1. - .85 * proximity * response * below
+        vx, vy, vz = base
+        lift = sqrt(vy * vy + (vx * vx + vz * vz) * (1. - lateral * lateral))
+        return space.scale((vx * lateral, lift, vz * lateral), gain)
+
+    def spin(self, velocity, scale=1.):
+        x, _, z = velocity
+        speed = hypot(x, z)
+        if speed < 1e-6 or not scale:
+            return (0., 0., 0.)
+        rate = 18. * self.rotation * scale / speed
+        return z * rate, 0., -x * rate
+
+    def apply(self, world, dimension, upward=1., spin_scale=0., ticks_per_second=20., accept=None):
+        """Return applied actors and any angular write failures separately. One call per event."""
+        if not 0 < ticks_per_second < float('inf'):
+            raise ValueError('Expected positive tick frequency')
+        applied, failed_spin = [], []
+        for body in list(world.props.values()):
+            if body.dimension != dimension or world.policy.fixed(body) or (accept and not accept(body)):
+                continue
+            foot, rotation = world.pos(body.actor), world.policy.rotation(body)
+            if not foot or not rotation:
+                continue
+            low, high = bounds(world.policy.shapes[body.kind].colliders(foot, rotation))
+            center = space.scale(space.add(low, high), .5)
+            half = space.scale(space.subtract(high, low), .5)
+            if space.distance_sq(center, self.origin) > self.range ** 2:
+                continue
+            delta = self.impulse(center, half, upward)
+            if not space.dot(delta, delta) or not body.impulse(world, space.scale(delta, ticks_per_second)):
+                continue
+            applied.append(body.actor)
+            if spin_scale:
+                spin = space.scale(self.spin(delta, spin_scale), radians(ticks_per_second))
+                current = body.phys.GetAngularVelocity()
+                if current is None or not body.phys.SetAngularVelocity(space.add(current, spin)):
+                    failed_spin.append(body.actor)
+        return applied, failed_spin
