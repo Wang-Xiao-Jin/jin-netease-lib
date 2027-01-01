@@ -25,6 +25,22 @@ def slide(velocity, normal, pressure, friction, separating=(), static=0.):
     return space.subtract(velocity, space.scale(tangent, braking))
 
 
+def rolling_spin(spin, velocity, speed_loss, radius):
+    """Couple floor braking to rotation around the transverse axis."""
+    tangent = velocity[0], 0., velocity[2]
+    speed = sqrt(space.dot(tangent, tangent))
+    if speed < .35 or speed_loss <= 0. or radius <= 1e-6:
+        return spin
+    axis = space.scale(space.cross(placement.UP, tangent), 1. / speed)
+    along = space.dot(spin, axis)
+    # Only the tangential impulse can drive rolling. The circumscribed
+    # radius bounds inertia and keeps the contact speed below travel speed.
+    remaining = MAX_SPIN**2 - max(0., space.dot(spin, spin) - along*along)
+    target = min(speed / radius, sqrt(max(0., remaining)))
+    gain = min(target - along, speed_loss / radius)
+    return space.add(spin, space.scale(axis, gain)) if gain > 0. else spin
+
+
 def fixed_groups(edges):
     graph = {}
     for a, b in edges:
@@ -280,6 +296,9 @@ class Frame(object):
             if ignored is None:
                 throws.pop(actor, None)
 
+    def rolling_enabled(self, body):
+        return body.options['rolling_contact']
+
     def limit(self, body, boxes, pivot, velocity, spin, support=None):
         propelled = self.policy.propelled(body)
         opts = body.options
@@ -293,6 +312,7 @@ class Frame(object):
         separating = self.neighbors.separating.get(body.actor, ())
         bearing = False
         flat_clear = False
+        roll_loss = 0.
         penetration = 0.0
         if support:
             (fraction, normal, depth), base, speed = support
@@ -351,7 +371,15 @@ class Frame(object):
                 self.neighbors.record(body, point, normal, closing * (body.phys.GetMass() or 0.))
             allowed = max(0.0, closing * fraction - placement.EPSILON / self.step)
             velocity = space.add(velocity, space.scale(normal, closing - allowed))
-            if fraction <= 0.025:
+            roll = (normal[1] > .999 and not propelled and not support and not separating
+                    and self.rolling_enabled(body) and opts['contact_torque']
+                    and not any(opts['lock_rotation']) and not any(opts['lock_translation']))
+            if roll:
+                # A late landing should only brake the remaining part of the step.
+                before = velocity
+                velocity = slide(velocity, normal, closing*(1. - fraction), friction, (), static)
+                roll_loss = sqrt(space.distance_sq(before, velocity))
+            elif fraction <= 0.025:
                 velocity = slide(velocity, normal, closing, friction, separating if normal[1] > 0.999 else (), static)
             if normal[1] > 0.999 and not propelled:
                 bearing = True
@@ -374,13 +402,13 @@ class Frame(object):
                 if space.dot(spin, spin) < 1e-10:
                     spin = ZERO
             else:
-                velocity, spin = self.balance(body, boxes, pivot, velocity, spin, static, penetration)
+                velocity, spin = self.balance(body, boxes, pivot, velocity, spin, static, penetration, roll_loss)
             self.neighbors.grounded[body.actor] = velocity
         elif turn < 1.0:
             spin = space.scale(spin, turn)
         return velocity, spin
 
-    def balance(self, body, boxes, pivot, velocity, spin, friction, penetration):
+    def balance(self, body, boxes, pivot, velocity, spin, friction, penetration, roll_loss=0.):
         # Trigger shapes have no native contact torque. The upward reaction
         # acts at the low edge, not at the centre of the falling prop.
         radius = self.policy.shapes[body.kind].radius
@@ -404,6 +432,8 @@ class Frame(object):
         inertia = radius * radius / 3.0 + space.dot(arm, arm)
         torque = space.scale(space.cross(arm, placement.UP), self.policy.gravity * self.step / inertia)
         spin = space.scale(space.add(spin, torque), max(0.0, 1.0 - friction * self.step * 6.0))
+        if roll_loss:
+            spin = rolling_spin(spin, velocity, roll_loss, radius)
         # Dissipate low-energy rocking as a face comes down. High angular
         # momentum can still carry the body over the next edge.
         axis = max(boxes[0].axes, key=lambda a: abs(a[1]))

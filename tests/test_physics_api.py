@@ -586,6 +586,35 @@ class ApiTest(unittest.TestCase):
         self.assertIsNone(b.park_geometry)
         self.assertIsNot(first,sample())
 
+    def test_rolling_contact_direction_limit_and_no_energy_from_rest(self):
+        from jin_netease_lib.step import rolling_spin, MAX_SPIN, ZERO
+        for direction in (-1., 1.):
+            spin = rolling_spin((0.,1.,0.), (direction*5.,0.,0.), 1., .2)
+            self.assertAlmostEqual(spin[2], -direction*5.)
+            self.assertEqual(spin[1], 1.)
+        self.assertEqual(rolling_spin(ZERO, ZERO, 4., .2), ZERO)
+        self.assertEqual(rolling_spin(ZERO, (0.,0.,7.), 0., .2), ZERO)
+        self.assertEqual(rolling_spin(ZERO,(0.,0.,15.),10.,.1)[0], MAX_SPIN)
+
+    def test_rolling_brakes_first_landing_only_when_enabled(self):
+        from jin_netease_lib.step import Frame, ZERO
+        self.scene.solid.add((0,0,0))
+        b = self.create('box',(.5,1.1,.5))
+        shape = self.world.policy.shapes[b.kind]
+        boxes = shape.colliders(b.phys.pos,b.phys.rotation)
+        def landing(**opts):
+            b.configure(**opts)
+            frame = Frame(self.world,0,.05,self.world.policy)
+            frame.settings.resolve(b)
+            return frame.limit(b,boxes,boxes[0].center,(5.,-4.,0.),ZERO)
+        v,w = landing(rolling_contact=False)
+        self.assertEqual((v[0],w), (5.,ZERO))
+        v,w = landing(rolling_contact=True)
+        self.assertTrue(0. < v[0] < 5.)
+        self.assertLess(w[2],0.)
+        self.assertEqual(landing(contact_torque=False)[1],ZERO)
+        self.assertEqual(landing(contact_torque=True, lock_rotation=(False,False,True))[1],ZERO)
+
     def test_world_joint_and_support_loss(self):
         class Joints(object):
             active = False
