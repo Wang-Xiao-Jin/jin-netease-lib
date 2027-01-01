@@ -228,6 +228,7 @@ class Terrain(object):
         self.cache = {}
         self.fast_sweep = True
         self.flat_clear = False
+        self.floor_slop = placement.EPSILON
         self.axes_cache = {}
         self.angular_ccd = True
 
@@ -310,7 +311,7 @@ class Terrain(object):
             # A stationary sweep can never close along a separating normal.
             if self.fast_sweep and limited == ZERO:
                 break
-            hit = _crossing(boxes, obstacles, axes, limited)
+            hit = _crossing(boxes, obstacles, axes, limited, self.floor_slop)
             if not hit:
                 break
             fraction, normal, depth = hit
@@ -328,7 +329,7 @@ def first_crossing(boxes, obstacles, axes, travel):
     return hit[:2] if hit else None
 
 
-def _crossing(boxes, obstacles, axes, travel):
+def _crossing(boxes, obstacles, axes, travel, floor_slop=placement.EPSILON):
     nearest = None
     for obstacle in obstacles:
         top = obstacle.center[1] + obstacle.half[1]
@@ -342,7 +343,9 @@ def _crossing(boxes, obstacles, axes, travel):
             closing = -space.dot(travel, normal)
             if closing <= TINY:
                 continue
-            if abs(normal[1]) < 0.5 and box.center[1] - box.radius(placement.UP) >= top - placement.EPSILON:
+            # A rolling corner may dip just below a shared floor seam.
+            # Keep genuine wall and step contacts above that small tolerance.
+            if abs(normal[1]) < 0.5 and box.center[1] - box.radius(placement.UP) >= top - floor_slop:
                 continue
             nearest = fraction, normal, max(0.0, depth)
     return nearest

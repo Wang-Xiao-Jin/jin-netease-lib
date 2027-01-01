@@ -299,6 +299,9 @@ class Frame(object):
     def rolling_enabled(self, body):
         return body.options['rolling_contact']
 
+    def rolling_material(self, body, friction, restitution):
+        return friction, restitution
+
     def limit(self, body, boxes, pivot, velocity, spin, support=None):
         propelled = self.policy.propelled(body)
         opts = body.options
@@ -313,6 +316,9 @@ class Frame(object):
         bearing = False
         flat_clear = False
         roll_loss = 0.
+        rolling = (opts['rolling_contact'] and not propelled and not support and not separating
+                   and self.rolling_enabled(body) and opts['contact_torque']
+                   and not any(opts['lock_rotation']) and not any(opts['lock_translation']))
         penetration = 0.0
         if support:
             (fraction, normal, depth), base, speed = support
@@ -352,6 +358,7 @@ class Frame(object):
         if self.settings.rule(body, 'block', A_ONLY)[0] != A_ONLY:
             hits, turn = (), 1.
         else:
+            self.terrain.floor_slop = .01 if rolling else placement.EPSILON
             self.terrain.fast_sweep = opts["fast_sweep"]
             self.terrain.angular_ccd = opts["angular_ccd"]
             hits, turn = self.terrain.contacts(boxes, pivot, space.scale(velocity, self.step),
@@ -371,13 +378,12 @@ class Frame(object):
                 self.neighbors.record(body, point, normal, closing * (body.phys.GetMass() or 0.))
             allowed = max(0.0, closing * fraction - placement.EPSILON / self.step)
             velocity = space.add(velocity, space.scale(normal, closing - allowed))
-            roll = (normal[1] > .999 and not propelled and not support and not separating
-                    and self.rolling_enabled(body) and opts['contact_torque']
-                    and not any(opts['lock_rotation']) and not any(opts['lock_translation']))
-            if roll:
+            bounce = restitution
+            if rolling and normal[1] > .999:
+                grip, bounce = self.rolling_material(body, friction, restitution)
                 # A late landing should only brake the remaining part of the step.
                 before = velocity
-                velocity = slide(velocity, normal, closing*(1. - fraction), friction, (), static)
+                velocity = slide(velocity, normal, closing*(1. - fraction), grip, (), static)
                 roll_loss = sqrt(space.distance_sq(before, velocity))
             elif fraction <= 0.025:
                 velocity = slide(velocity, normal, closing, friction, separating if normal[1] > 0.999 else (), static)
@@ -390,7 +396,7 @@ class Frame(object):
                     velocity = space.add(velocity, (0, min(0.75, depth * 0.8 / self.step), 0))
             else:
                 spin = space.scale(spin, max(0.0, 1.0 - static * self.step * 6.0))
-            outgoing = restitution * closing if closing > REST_SPEED else 0.0
+            outgoing = bounce * closing if closing > REST_SPEED else 0.0
             if allowed or outgoing:
                 self.impacts.setdefault(body, []).append((normal, outgoing))
         if bearing:

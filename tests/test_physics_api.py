@@ -596,6 +596,17 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(rolling_spin(ZERO, (0.,0.,7.), 0., .2), ZERO)
         self.assertEqual(rolling_spin(ZERO,(0.,0.,15.),10.,.1)[0], MAX_SPIN)
 
+    def test_rolling_corner_crosses_a_floor_seam_but_still_hits_a_step(self):
+        from jin_netease_lib import geometry as g, sweep
+        box = g.Box((.85,1.095,.5),(.1,.1,.1),g.WORLD_AXES)
+        travel = (.3,0.,0.)
+        axes = sweep.axes_for(box.axes,g.WORLD_AXES)
+        seam = sweep.axis_box((1.,0.,0.),(2.,1.,1.))
+        curb = sweep.axis_box((1.,0.,0.),(2.,1.125,1.))
+        self.assertIsNotNone(sweep._crossing((box,),(seam,),axes,travel))
+        self.assertIsNone(sweep._crossing((box,),(seam,),axes,travel,.01))
+        self.assertIsNotNone(sweep._crossing((box,),(curb,),axes,travel,.01))
+
     def test_rolling_brakes_first_landing_only_when_enabled(self):
         from jin_netease_lib.step import Frame, ZERO
         self.scene.solid.add((0,0,0))
