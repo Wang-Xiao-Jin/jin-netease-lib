@@ -42,3 +42,59 @@ class HandEffect(object):
 ## 验证
 
 在网易 Windows 3.10.0.503119 上，玩家可以查询 `rightitem`，附着物内部子骨骼可能返回空。先把原生持物骨骼作为对照，再查实际资源和矩阵。检查水平、仰视、俯视、近墙、挥臂、换槽和切换视角。仰视时观察全屏，头顶放大的粒子可能在平视时完全离开画面。换皮肤、平台、引擎或握姿要重新确认轴向与投影。
+
+## 多后端手持特效
+
+运行时使用 `jin_netease_lib.held_effect`。每种效果一份 Effect 配置，每个活跃火口独立持有一个 HandEmitter。脚本只依赖宿主传入的客户端工厂、粒子组件、相机和可选的射线查询。模块不主动注册事件。每个火口都要注册独立的 query，初始值为 0。
+
+```python
+from jin_netease_lib import held_effect as fx
+
+spec = fx.Effect('demo:flame', offset, rotation, gpu='query.mod.demo_gpu',
+                 flight=fx.Flight('variable.demo_depth', eye_y, hand_scale),
+                 manual='demo:puff', dynamic='demo:dynamic',
+                 projection=(tip_in_model_units, depth, eye_in_model_units, hand_fov))
+hand = fx.HandEmitter(spec, particles, factory, player, camera, block_trace)
+hand.select(fx.AUTO, gpu_ready=gl_resource_available)
+# Call once per tick while equipped.
+hand.tick()
+# Call during rendering while active. Use monotonically increasing seconds.
+hand.draw(now)
+# On unequip, loss of visibility, player change or shutdown.
+hand.clear()
+```
+
+| 选择值 | 用途及依赖 |
+| --- | --- |
+| auto | 默认按 gpu、adaptive、bound、projected、dynamic 选择已配置的路径。order 可替换顺序 |
+| gpu | 由宿主确认 OpenGL 材质可用。设置开关后由附着物渲染，开关写入成功不代表着色器可见 |
+| adaptive | 常规绑定与远档共用局部参数粒子。尺寸和升程都要乘以 1 + 深度变量。eye_y 用格，trace 接受眼睛、单位方向和检测格数。无检测或有遮挡时留在近档 |
+| bound | 由引擎绑定玩家骨骼，offset 使用 CreateBindEntityNew 的格坐标，rotation 使用角度 |
+| dynamic | 指定另一份原生效果，例如动态速度积分 |
+| projected | 按 HeldProjection 的单位投影，可通过 projected_effect 使用单独校准的资源 |
+| manual | 只显式启用，每次 draw 在绑定骨骼调用一次 EmitManually，要求手动发射资源，密度随帧率变化 |
+| locator | 只显式启用。传入 locator 开关并生成附着物动画控制器，在目标端确认不会从头顶发射 |
+| off | 停止所有路径 |
+
+切换时再次调用 select。缺少配置或创建失败会向后尝试，active 指示实际选中路径。所有原生创建都失败时下帧重新尝试。投影和绑定的空间换算不同，需要分别标定。着色器编译失败、错误的定位器或客户端不显示某个材质时，由宿主禁用对应能力或明确指定其他路径。不要将补光开关作为游戏实际后端的证明。
+
+## 用 Python 3 生成 GPU 资源
+
+从源仓的 `tools/held_effects.py` 导入构建器。运行时 zip 不包含构建工具。给每个资源包分配唯一材质名和控制器名。宿主将 Profile.geometry 的返回值加入模型列表，将 resources 返回的材质条目合入 materials/entity.material 的 materials 对象，在资源包相对路径写入着色器，保留其他材质。attach 会向 description 添加一条独立绘制路径，返回对应 render_controller 定义。
+
+```python
+from tools.held_effects import Profile, attach, point_motion
+
+flame = Profile(15, .5, .048, velocity=(0, .48), offset=(0, -.012),
+                start=(1, 1, 0, 1), end=(.5, 0, 0, .1), power=(1, 2, 1, 1))
+mesh = flame.geometry(item_model, 'geometry.demo.wick', 'wick')
+materials, shaders = flame.resources('demo_wick')
+controller = attach(description, 'flame', 'demo_wick', texture,
+                    'geometry.demo.wick', 'controller.render.demo.wick',
+                    'c.is_first_person && !q.is_in_ui && query.mod.demo_gpu')
+sparks = point_motion(document, size=.02, rate=8, scale=.5)
+```
+
+每秒 rate 批，每批 batch 颗，最大同时存活数为 ceil(rate × lifetime) × batch，上限 128。用 min_lifetime 指定寿命下限，size 和 end_size 为半宽，spin 为弧度每秒，velocity、spread、acceleration 在手持投影的右上平面，drag 为线性阻力。scale 同步缩放位移与尺寸。颜色按 end 到 start 和剩余寿命的分通道 power 插值。additive 启用加法混合。独立运动仍跟随当前手部，不会留在场景中。持续发射按全局时间预热，不负责一次性定时事件。
+
+point_motion 只提取原生点发射器的运动参数，支持常量和 math.random 的数值范围、XYZ 发射方向、速度、寿命、平面重力、线性阻力。将三维方向归一化后取 XY。瞬发资源必须显式给出重复频率。尺寸、颜色、纹理、朝向与事件由宿主配置，不执行任意 MoLang。碰撞、场景残留和单次爆发优先保留原生资源。用 HeldProjection.point 取得一次性起点后由世界发射器接管。
