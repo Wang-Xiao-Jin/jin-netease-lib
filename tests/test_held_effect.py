@@ -86,6 +86,31 @@ class RoutingTest(unittest.TestCase):
             'minecraft:particle_initial_speed': 'query.is_sprinting ? math.sin(v.particle_age * 6) : 1'})
         self.assertEqual(spec.choices(h.GPU, True), (h.BOUND,))
 
+    def test_mapping_only_exempts_expressions_from_native_routing(self):
+        name = 'demo:anchor'
+        parts = {
+            'minecraft:emitter_local_space': {'position': True, 'rotation': True},
+            'minecraft:emitter_rate_steady': {},
+            'minecraft:emitter_lifetime_looping': {},
+            'minecraft:particle_initial_speed': 'math.random(1, 2)',
+        }
+        for field, value in (
+                ('expression_only', None),
+                ('minecraft:particle_motion_collision', {}),
+                ('minecraft:particle_lifetime_events', {'expiration_event': 'end'}),
+                ('events', {'end': {'particle_effect': {'effect': 'demo:puff', 'type': 'emitter'}}}),
+                ('curves', {'variable.size': {'type': 'linear', 'nodes': [0, 1],
+                                            'input': 'variable.particle_age'}})):
+            with self.subTest(field=field):
+                effect = {'description': {'identifier': name}, 'components': parts.copy()}
+                if value is not None:
+                    target = effect['components'] if field.startswith('minecraft:') else effect
+                    target[field] = value
+                index = h.particle_index([{'particle_effect': effect}], mapped={name})
+                spec = h.Effect(name, (0, 0, 0), policies=index, gpu='q.gpu', flight=self.fx.flight)
+                expected = (h.GPU, h.ADAPTIVE, h.BOUND) if value is None else (h.BOUND,)
+                self.assertEqual(spec.choices(h.GPU, True), expected)
+
     def test_plume_lags_motion_limits_angle_and_recovers_after_teleport(self):
         import math
         plume = h.Plume()
