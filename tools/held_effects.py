@@ -38,6 +38,7 @@ class Profile:
     power: tuple = (1., 1., 1., 1.)
     batch: int = 1
     additive: bool = False
+    plume: bool = False
     min_lifetime: float = None
 
     def __post_init__(self):
@@ -114,6 +115,15 @@ class Profile:
             burst = f"""vec3 ray = mix({_vec(self.direction[0],3)}, {_vec(self.direction[1],3)},
                    vec3(noiseAt(key+1.0), noiseAt(key+2.0), noiseAt(key+3.0)));
     velocity += ray.xy / max(length(ray), 0.00001) * mix({n(self.radial[0])}, {n(self.radial[1])}, noiseAt(key+9.0));"""
+        projection = f"""vec2 offset = sprite + travel + {_vec(self.offset,2)};
+    gl_Position.xy += offset * vec2(PROJ[0][0], PROJ[1][1]) * {n(self.scale)};"""
+        cutoff = ''
+        if self.plume:
+            # Overlay RGB carries a signed view-space unit vector. Alpha is time since ignition.
+            projection = f"""vec3 rise = OVERLAY_COLOR.rgb * 2.0 - 1.0;
+    vec3 delta = rise * travel.y + vec3(sprite + vec2(travel.x, 0.0) + {_vec(self.offset,2)}, 0.0);
+    gl_Position += PROJ * vec4(delta * {n(self.scale)}, 0.0);"""
+            cutoff = ' * step(age, OVERLAY_COLOR.a)'
         vertex = f"""// __multiversion__
 #include "entityVertexUtil.h"
 #include "uniformPerFrameConstants.h"
@@ -143,10 +153,9 @@ void main() {{
     vec2 acc = {_vec(self.acceleration,2)};
     {travel}
     gl_Position = WORLDVIEWPROJ * origin;
-    vec2 offset = sprite + travel + {_vec(self.offset,2)};
-    gl_Position.xy += offset * vec2(PROJ[0][0], PROJ[1][1]) * {n(self.scale)};
+    {projection}
     particleColor = mix({_vec(self.end,4)}, {_vec(self.start,4)}, pow(vec4(life), {_vec(self.power,4)}));
-    particleColor *= step(age, duration);
+    particleColor *= step(age, duration){cutoff};
 }}
 """
         fragment = """// __multiversion__
@@ -166,6 +175,8 @@ void main() {
         name = 'shaders/' + material
         desc = {'vertexShader': name + '.vertex', 'fragmentShader': name + '.fragment',
                 '+states': ['DisableCulling', 'DisableDepthWrite']}
+        if self.plume:
+            desc['+defines'] = ['USE_OVERLAY']
         if self.additive:
             desc.update(blendSrc='SourceAlpha', blendDst='One')
         vertex, fragment = self.shaders()

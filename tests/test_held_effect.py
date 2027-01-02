@@ -81,6 +81,32 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(self.p.CreateBindEntityNew.call_count, 2)
             engine.clear()
 
+    def test_plume_lags_motion_limits_angle_and_recovers_after_teleport(self):
+        import math
+        plume = h.Plume()
+        self.assertEqual(plume.direction((0,0,0), 0), (0,1,0))
+        for i in range(1, 11):
+            x, y, z = plume.direction((i,0,0), .05*i)
+        self.assertAlmostEqual(x / y, -math.tan(.55))
+        self.assertEqual(z, 0)
+        for i in range(11, 31):
+            x, y, z = plume.direction((10,0,0), .05*i)
+        self.assertLess(abs(x), .00001)
+        plume.direction((11,1,0), 1.55)
+        self.assertEqual(plume.direction((14,1,0), 1.6), (0,1,0))
+
+    def test_plume_lives_only_for_the_current_hand(self):
+        self.fx.plume = ('x','y','z','time')
+        self.e.select(h.GPU, True)
+        self.e.draw(10.)
+        self.q.Set.assert_called_with('time', 0.)
+        self.c.GetPosition.return_value = (1.5, 2, 3)
+        self.e.draw(10.05)
+        self.assertLess(self.e.plume.wind[0], 0.)
+        self.e.clear()
+        self.assertIsNone(self.e.plume)
+        self.p.CreateBindEntityNew.assert_not_called()
+
     def test_capability_and_manual_selection(self):
         self.assertEqual(self.e.select(h.GPU, False), h.ADAPTIVE)
         self.assertEqual(self.e.select(h.AUTO, True), h.GPU)

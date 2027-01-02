@@ -59,6 +59,7 @@ def check_gl(ctx, profile):
     out vec2 uv;
     in vec2 TEXCOORD_0;
     uniform float TIME;
+    uniform vec4 OVERLAY_COLOR;
     const mat4 WORLDVIEWPROJ = mat4(1.), PROJ = mat4(1.);
     void getEntitySpacePositionAndNormal(out vec4 p,out vec4 n) { p=vec4(0,0,0,1); n=p; }
     """ + source(vertex)
@@ -79,5 +80,6 @@ if __name__ == '__main__':
     for marker in (True, False):
         check_css(ctx, marker)
     check_gl(ctx, Profile(15, .5, .048))
+    check_gl(ctx, Profile(15, .5, .048, plume=True))
     check_gl(ctx, Profile(10, .75, .02, batch=3, drag=2.2, radial=(1, 3), direction=((-1,0,-1),(1,1,1))))
     print('PASS: CSS controls and two GL shader variants on', ctx.info['GL_RENDERER'])

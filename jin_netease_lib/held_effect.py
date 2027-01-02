@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Per-hand effect routing for Python 2.7. The host owns time, visibility and events."""
-from math import sqrt
+from math import exp, sqrt, tan
 
 from jin_netease_lib import space
 from jin_netease_lib.held_particle import HeldParticle
@@ -49,6 +49,52 @@ class Flight(object):
 def axes(xyz):
     """CreateBindEntityNew and SetPos use opposite signs for Y and Z."""
     return (xyz[0], -xyz[1], -xyz[2])
+
+
+class Plume(object):
+    """Filter world-space tip velocity. Only travel tilts, never the skinned root or billboard."""
+
+    def __init__(self, response=12., drag=.06, max_angle=.55):
+        if response <= 0 or drag < 0 or not 0 < max_angle < 1.5708:
+            raise ValueError('Invalid plume response')
+        self.response, self.drag, self.limit = response, drag, tan(max_angle)
+        self.previous, self.last = None, None
+        self.wind = (0., 0., 0.)
+
+    def direction(self, tip, now):
+        prior, last = self.previous, self.last
+        self.previous, self.last = tip, now
+        up = (0., 1., 0.)
+        if prior is None or tip is None or now < last or space.distance_sq(tip, prior) > 4.:
+            self.wind = (0., 0., 0.)
+            return up
+        dt = min(.1, max(1. / 240., now - last))
+        x, y, z = space.scale(space.subtract(tip, prior), -self.drag / dt)
+        weight = 1. - exp(-self.response * dt)
+        delta = space.subtract((x, y * .5, z), self.wind)
+        wind = space.add(self.wind, space.scale(delta, weight))
+        self.wind = space.scale(wind, 1. / max(1., sqrt(space.dot(wind, wind))))
+        x, y, z = self.wind
+        y = max(.5, 1. + y)
+        ratio = self.limit * y / max(1e-8, sqrt(x*x + z*z))
+        return space.unit((x * min(1., ratio), y, z * min(1., ratio)), up)
+
+    def sample(self, camera, matrix, offset, eye_y, hand_scale, now):
+        eye, forward = camera.GetPosition(), camera.GetForward()
+        if not (isinstance(eye, (tuple, list)) and isinstance(forward, (tuple, list))
+                and isinstance(matrix, (tuple, list)) and len(matrix) == 4):
+            self.direction(None, now)
+            return (0., 1., 0.)
+        right = space.unit(space.cross(forward, (0, 1, 0)), (-1, 0, 0))
+        up = space.cross(right, forward)
+        local = axes(offset)
+        x, y, z = [matrix[3][k] / 16. + sum(matrix[j][k] * local[j] for j in range(3))
+                   for k in range(3)]
+        tip = eye
+        for axis, amount in ((right, x), (up, eye_y - y), (forward, z)):
+            tip = space.add(tip, space.scale(axis, amount * hand_scale))
+        rise = self.direction(tip, now)
+        return space.dot(rise, right), space.dot(rise, up), -space.dot(rise, forward)
 
 
 def particle_policy(document):
@@ -102,7 +148,7 @@ class Effect(object):
 
     def __init__(self, effect, offset, rotation=(0, 0, 0), bone='rightitem', gpu=None,
                  locator=None, flight=None, dynamic=None, manual=None, projection=None,
-                 projected_effect=None, order=DEFAULT_ORDER, policies=None):
+                 projected_effect=None, order=DEFAULT_ORDER, policies=None, plume=None):
         if not effect or not bone or len(offset) != 3 or len(rotation) != 3 or (gpu and gpu == locator):
             raise ValueError('Invalid hand binding')
         self.order = tuple(order)
@@ -110,6 +156,9 @@ class Effect(object):
             raise ValueError('Only safe fallback modes belong in order')
         self.effect, self.offset, self.rotation, self.bone = effect, tuple(offset), tuple(rotation), bone
         self.gpu, self.locator, self.flight = gpu, locator, flight
+        if plume and (len(set(plume)) != 4 or len(plume) != 4 or not flight or not gpu):
+            raise ValueError('Plume requires four distinct queries, hand calibration and a GPU pass')
+        self.plume = plume
         self.dynamic, self.manual, self.projection = dynamic, manual, projection
         self.projected_effect = projected_effect or effect
         self.policies = policies or {}
@@ -150,6 +199,7 @@ class HandEmitter(object):
         self.spec, self.particles, self.player = spec, particles, player
         self.factory, self.camera, self.trace = factory, camera, trace
         self.query = factory.CreateQueryVariable(player)
+        self.plume = self.ignition = None
         self.active = OFF
         self.emitter = self.far = self.projector = None
         self.distant = False
@@ -194,6 +244,7 @@ class HandEmitter(object):
             self.particles.Remove(self.emitter)
         self.emitter = self.projector = None
         self._near()
+        self.plume = self.ignition = None
         self.until, self.active = 0., OFF
 
     def clear(self):
@@ -216,6 +267,15 @@ class HandEmitter(object):
         if self.finished:
             return self.active
         spec, particles = self.spec, self.particles
+        if self.active == GPU and spec.plume:
+            if self.plume is None:
+                self.plume = Plume()
+                self.ignition = now
+            pose = self.factory.CreateActorRender(self.player).GetQueryableBoneOrientation(spec.bone)
+            direction = self.plume.sample(self.camera, pose, spec.offset,
+                                          spec.flight.eye_y, spec.flight.hand_scale, now)
+            for key, value in zip(spec.plume, direction + (min(1., now - self.ignition),)):
+                self.query.Set(key, value)
         while self.active not in (OFF, GPU, LOCATOR):
             if self.active == PROJECTED:
                 if not self.projector:
