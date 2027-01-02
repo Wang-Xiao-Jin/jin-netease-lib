@@ -14,6 +14,7 @@
 | `sweep`、`contacts`、`step` | 平移扫掠、旋转限位、先处理下层支撑、碰撞冲量和接地翻转 |
 | `rest`、`runtime` | 停放时关闭重力，支撑变化或受到冲量时唤醒，按维度管理每一步 |
 | `picking` | 将射线变换到局部空间，返回最近命中实体、交点和法线 |
+| [`held_effect`、`tools/held_effects.py`](docs/held-particle.md#多后端手持特效) | 手持 GPU 粒子生成、骨骼绑定、距离补偿、相机投影、手动发射和多后端选择。另见[渲染龙隔离试件](docs/dragon-hand.md) |
 | [`held_particle`](docs/held-particle.md) | 将第一人称持物骨骼上的局部点投影到相机前，驱动单个原生粒子发射器 |
 | [`held_item`、`held_pose`](docs/held-item.md) | 2D 图标与 3D 附着物、双视角切换、手臂注册、握姿变换和定位器换算 |
 | [`mount_camera`](docs/mount-camera.md) | 骑乘相机偏移、跨垂直方向翻转、切视角与离座恢复 |

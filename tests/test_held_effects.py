@@ -1,4 +1,8 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from tools import dragon_hand
 from tools.held_effects import Profile, attach, locator_controller, point_motion
 
 
@@ -30,6 +34,25 @@ class BuilderTest(unittest.TestCase):
         self.assertIn('ray.xy', profile.shaders()[0])
         parts['particle_motion_collision'] = {}
         self.assertRaises(ValueError, point_motion, doc, size=.02, rate=8)
+
+    def test_dragon_probe_is_isolated_and_filtered(self):
+        with TemporaryDirectory() as base:
+            folder = Path(base) / 'probe'
+            manifest = dragon_hand.build(folder, 'demo:wick')
+            try:
+                name, = json.loads(manifest.read_text())['SurfaceShader']['CSS']
+                code = (folder / 'CSS' / name).read_text()
+                self.assertIn('getItemType() == str_hash("demo:wick")', code)
+                self.assertIn('Exposed: "JinHandTime"', code)
+                self.assertNotIn('JinHandTime', dragon_hand.shader('demo:wick', True))
+                self.assertRaises(FileExistsError, dragon_hand.build, folder, 'demo:wick')
+                self.assertRaises(ValueError, dragon_hand.shader, 'bad"')
+            finally:
+                (folder / 'CSS/jinhand.dragonsurf').unlink()
+                manifest.unlink()
+                (folder / 'CSS').rmdir()
+                (folder / 'textures').rmdir()
+                folder.rmdir()
 
     def test_chain_and_guard(self):
         mesh = {'description': {}, 'bones': [{'name':'arm', 'cubes':[{}]},
