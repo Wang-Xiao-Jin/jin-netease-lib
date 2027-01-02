@@ -108,3 +108,26 @@ sparks = point_motion(document, size=.02, rate=8, scale=.5)
 每秒 rate 批，每批 batch 颗，最大同时存活数为 ceil(rate × lifetime) × batch，上限 128。用 min_lifetime 指定寿命下限，size 和 end_size 为半宽，spin 为弧度每秒，velocity、spread、acceleration 在手持投影的右上平面，drag 为线性阻力。scale 同步缩放位移与尺寸。颜色按 end 到 start 和剩余寿命的分通道 power 插值。additive 启用加法混合。独立运动仍跟随当前手部，不会留在场景中。持续发射按全局时间预热，不负责一次性定时事件。
 
 point_motion 只提取局部位置和旋转同时开启且无速度继承、缩放的原生点发射器的运动参数，支持常量和 math.random 的数值范围、XYZ 发射方向、速度、寿命、平面重力、线性阻力。将三维方向归一化后取 XY。瞬发资源必须显式给出重复频率。尺寸、颜色、纹理、朝向与事件由宿主配置，不执行任意 MoLang。碰撞、场景残留和单次爆发优先保留原生资源。用 HeldProjection.point 取得一次性起点后由世界发射器接管。
+
+## 倾斜火焰
+
+给 Profile 指定 plume=True。给 Effect.plume 传四个独立的查询名并在宿主注册，依次为空间方向 XYZ 和点火秒数。Flight 提供眼高与手部缩放标定。把 profile.plume_scale(queries) 写进手持模型的种子骨骼 scale，枢轴必须在火口，父级使用均匀缩放。X/Z 的长度比编码已生成的批数和方向 X，Y/Z 的长度比编码 YZ 平面角度。每批火星的顶点从同一骨骼矩阵展开，尺寸与方向分别处理。该通道只用于种子骨骼。
+
+每帧一次 Plume.sample 保留上一帧火口和惯性状态。向量从世界空间转入视图空间，火口移动超过两格时重置，切槽和销毁均清空。每颗火星的运动、旋转、缩放、颜色和透明度仍由 GPU 按粒龄求值。窗口返回了数值并不保证材质实际读到，需以静止、横移、急停、快速转头、俯仰和高速飞行的画面对照为准。
+
+## 原生事件、碰撞和 MoLang
+
+NativeEffects 接受完整的 Bedrock 粒子文档。component 写原生组件，collision 配置碰撞和最小触发速度，event 可写原生事件树，child 支持 emitter、emitter_bound、particle 与 particle_with_velocity。bundle 按根 ID 收集子效果，检查引用、手动发射要求、缺失事件和递归引用，返回按资源 ID 索引的完整文档。每个文档单独写入资源包 particles 目录。需要宿主提供的外部效果通过 external 显式列出。示例见 [particle_events.py](../examples/particle_events.py)。
+
+```python
+from tools.held_effects import NativeEffects
+
+graph = NativeEffects([drop, splash])
+graph.child('demo:drop', 'hit', 'demo:splash', 'emitter')
+graph.collision('demo:drop', 'hit', min_speed=2, expire_on_contact=True, collision_radius=.06)
+resources = graph.bundle(['demo:drop'])
+```
+
+完整 MoLang 源码和曲线交给目标引擎执行，表达式所在组件、支持的查询和版本仍受 Bedrock 限制。运行时的 particle_index 对没有明确 GPU 映射的表达式选原生；mapped 只传入宿主校验过等效实现的资源标识。碰撞与事件不受 mapped 豁免。point_motion 只用于提取部分数值，拒绝碰撞、事件与曲线。不要在 Python 解释用户表达式，也不要在 GPU 重复触发一次性事件。
+
+参考 [碰撞定义](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/particlesreference/particlecomponents/minecraftparticle_motion_collision?view=minecraft-bedrock-stable) 与 [粒子事件](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/particlesreference/particleeffectevents?view=minecraft-bedrock-stable)。

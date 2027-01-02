@@ -81,6 +81,11 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(self.p.CreateBindEntityNew.call_count, 2)
             engine.clear()
 
+    def test_arbitrary_molang_stays_on_native_without_an_explicit_mapping(self):
+        spec = self.spec(dict(position=True, rotation=True), {
+            'minecraft:particle_initial_speed': 'query.is_sprinting ? math.sin(v.particle_age * 6) : 1'})
+        self.assertEqual(spec.choices(h.GPU, True), (h.BOUND,))
+
     def test_plume_lags_motion_limits_angle_and_recovers_after_teleport(self):
         import math
         plume = h.Plume()

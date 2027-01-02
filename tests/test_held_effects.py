@@ -57,6 +57,47 @@ class BuilderTest(unittest.TestCase):
                 (folder / 'textures').rmdir()
                 folder.rmdir()
 
+    def test_native_graph_preserves_molang_and_resolves_descendants(self):
+        from examples.particle_events import probe
+        from tools.held_effects import NativeEffects
+        from jin_netease_lib.held_effect import particle_index
+        docs = probe()
+        graph = NativeEffects(docs.values())
+        root, child = 'jin_probe:drop', 'jin_probe:splash'
+        effect = graph.bundle([root])
+        self.assertEqual(set(effect), {root, child})
+        self.assertEqual(effect[root], docs[root])
+        self.assertTrue(particle_index(effect.values())[root]['native'])
+        parts = effect[child]['particle_effect']['components']
+        formula = parts['minecraft:particle_appearance_billboard']['size'][0]
+        self.assertIn('math.max', formula)
+        self.assertRaises(ValueError, point_motion, effect[root], rate=8, size=.1)
+        graph.child(root, 'impact', child, 'particle_with_velocity')
+        self.assertRaisesRegex(ValueError, 'manual', graph.bundle)
+        graph.child(root, 'impact', child, 'emitter_bound', 'variable.alpha = 0.42;')
+        graph.event(root, 'on_spawn', {'sequence': [{'randomize': [
+            {'weight': 1, 'particle_effect': {'effect': child, 'type': 'emitter'}}]}]})
+        graph.component(root, 'particle_lifetime_events', {'creation_event': 'on_spawn'})
+        self.assertIn(child, graph.bundle([root]))
+        graph.child(child, 'cycle', root)
+        self.assertRaisesRegex(ValueError, 'Recursive', graph.bundle)
+        self.assertRaisesRegex(ValueError, 'Missing child', NativeEffects([docs[root]]).bundle)
+        graph = NativeEffects(docs.values()).collision(root, 'no_such_event')
+        self.assertRaisesRegex(ValueError, 'Missing event', graph.bundle)
+
+    def test_plume_transform_encodes_direction_and_birth_count(self):
+        profile = Profile(15, .5, .048, plume=True)
+        scale = profile.plume_scale(('qx', 'qy', 'qz', 'qage'))
+        self.assertIn('math.min(8', scale[0])
+        self.assertIn('math.atan2(qz, qy)', scale[1])
+        for count in range(1, 9):
+            for x in (-.52, 0., .52):
+                packed = (4. * count + 2. + x) / 16.
+                self.assertEqual(int(packed * 4), count)
+                self.assertAlmostEqual(16. * packed - count * 4. - 2., x)
+        self.assertIn('basis', profile.shaders()[0])
+        self.assertNotIn('basis', Profile(15, .5, .048).shaders()[0])
+
     def test_chain_and_guard(self):
         mesh = {'description': {}, 'bones': [{'name':'arm', 'cubes':[{}]},
                 {'name':'tip', 'parent':'arm', 'pivot':[0,1,2]}, {'name':'lid'}]}

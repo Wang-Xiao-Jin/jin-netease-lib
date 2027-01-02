@@ -100,6 +100,15 @@ class Profile:
                            texture_height=32)
         return {'description': description, 'bones': bones}
 
+    def plume_scale(self, queries):
+        """Carry the rise direction and ignition count through a tip-centered seed transform."""
+        if not self.plume or len(queries) != 4:
+            raise ValueError('Plume profiles require four query names')
+        x, y, z, elapsed = queries
+        count = ceil(self.rate * self.lifetime)
+        live = f'math.min({count}, 1 + math.floor({elapsed} * {_num(self.rate)}))'
+        return [f'(4.0 * {live} + 2.0 + {x}) / 16.0', f'2.0 + math.atan2({z}, {y}) / 180.0', 1.0]
+
     def shaders(self):
         """Solve dv/dt = acceleration - drag * v analytically for each birth."""
         n = _num
@@ -119,11 +128,26 @@ class Profile:
     gl_Position.xy += offset * vec2(PROJ[0][0], PROJ[1][1]) * {n(self.scale)};"""
         cutoff = ''
         if self.plume:
-            # Overlay RGB carries a signed view-space unit vector. Alpha is time since ignition.
-            projection = f"""vec3 rise = OVERLAY_COLOR.rgb * 2.0 - 1.0;
+            # Uniform parent scale cancels in the ratios. Only the seed bone is scaled.
+            projection = f"""mat3 basis = mat3(WORLDVIEW);
+#ifdef USE_SKINNING
+    #ifdef NETEASE_SKINNING
+        basis = basis * mat3(GetBoneMatForNetease(int(BONEID_0)));
+    #elif defined(LARGE_VERTEX_SHADER_UNIFORMS)
+        basis = basis * mat3(BONES[int(BONEID_0)]);
+    #else
+        basis = basis * mat3(BONE);
+    #endif
+#endif
+    vec2 control = vec2(length(basis[0]), length(basis[1])) / max(length(basis[2]), 0.00001);
+    float packedX = control.x * 16.0;
+    float live = floor(packedX * 0.25);
+    float dx = clamp(packedX - live * 4.0 - 2.0, -1.0, 1.0);
+    float angleYZ = (control.y - 2.0) * 3.14159265;
+    vec3 rise = vec3(dx, vec2(cos(angleYZ), sin(angleYZ)) * sqrt(max(0.0, 1.0 - dx*dx)));
     vec3 delta = rise * travel.y + vec3(sprite + vec2(travel.x, 0.0) + {_vec(self.offset,2)}, 0.0);
     gl_Position += PROJ * vec4(delta * {n(self.scale)}, 0.0);"""
-            cutoff = ' * step(age, OVERLAY_COLOR.a)'
+            cutoff = ' * step(lane + 0.5, live)'
         vertex = f"""// __multiversion__
 #include "entityVertexUtil.h"
 #include "uniformPerFrameConstants.h"
@@ -175,14 +199,118 @@ void main() {
         name = 'shaders/' + material
         desc = {'vertexShader': name + '.vertex', 'fragmentShader': name + '.fragment',
                 '+states': ['DisableCulling', 'DisableDepthWrite']}
-        if self.plume:
-            desc['+defines'] = ['USE_OVERLAY']
         if self.additive:
             desc.update(blendSrc='SourceAlpha', blendDst='One')
         vertex, fragment = self.shaders()
         return {material + ':entity_alphablend_nocolor': desc}, {
             'shaders/glsl/' + material + '.vertex': vertex,
             'shaders/glsl/' + material + '.fragment': fragment}
+
+
+class NativeEffects:
+    """Build lossless Bedrock event graphs. MoLang is evaluated by the client, never by Python."""
+
+    def __init__(self, documents=()):
+        self.effects = {}
+        for document in documents:
+            self.add(document)
+
+    def add(self, document):
+        effect = document['particle_effect']
+        name = effect['description']['identifier']
+        if name in self.effects:
+            raise ValueError('Duplicate effect: ' + name)
+        self.effects[name] = deepcopy(document)
+        return name
+
+    def _effect(self, name):
+        return self.effects[name]['particle_effect']
+
+    def component(self, name, component, settings):
+        """Install any native component, keeping expressions, curves and nested arrays unchanged."""
+        self._effect(name)['components']['minecraft:' + component] = deepcopy(settings)
+        return self
+
+    def event(self, name, key, node):
+        self._effect(name).setdefault('events', {})[key] = deepcopy(node)
+        return self
+
+    def child(self, name, key, child, kind='emitter', pre_effect_expression=None):
+        spawn = {'type': kind, 'effect': child}
+        if pre_effect_expression is not None:
+            spawn['pre_effect_expression'] = pre_effect_expression
+        return self.event(name, key, {'particle_effect': spawn})
+
+    def collision(self, name, event=None, min_speed=2., **properties):
+        if event:
+            properties['events'] = [{'event': event, 'min_speed': min_speed}]
+        return self.component(name, 'particle_motion_collision', properties)
+
+    def _children(self, node, external):
+        if isinstance(node, list):
+            for part in node:
+                yield from self._children(part, external)
+        elif isinstance(node, dict):
+            if 'particle_effect' in node:
+                spawn = node['particle_effect']
+                kind = spawn['type']
+                if kind not in ('emitter', 'emitter_bound', 'particle', 'particle_with_velocity'):
+                    raise ValueError('Unknown child type: ' + kind)
+                child = spawn['effect']
+                if child not in self.effects:
+                    if child not in external and not child.startswith('minecraft:'):
+                        raise ValueError('Missing child: ' + child)
+                else:
+                    if kind in ('particle', 'particle_with_velocity') and (
+                            'minecraft:emitter_rate_manual' not in self._effect(child)['components']):
+                        raise ValueError('Child requires manual rate: ' + child)
+                    yield child
+            for key in ('sequence', 'randomize'):
+                if key in node:
+                    yield from self._children(node[key], external)
+
+    def bundle(self, roots=None, external=()):
+        """Return a copy of reachable resource documents, reporting broken links before export."""
+        output = {}
+        visiting = set()
+
+        def visit(name):
+            if name in visiting:
+                raise ValueError('Recursive child effect: ' + name)
+            if name in output:
+                return
+            visiting.add(name)
+            effect = self._effect(name)
+            events = effect.get('events', {})
+
+            def check(keys):
+                for key in keys if isinstance(keys, list) else [keys]:
+                    if key not in events:
+                        raise ValueError('Missing event %s in %s' % (key, name))
+
+            for component, settings in effect['components'].items():
+                if component in ('minecraft:particle_lifetime_events', 'minecraft:emitter_lifetime_events'):
+                    for key in ('creation_event', 'expiration_event'):
+                        if key in settings:
+                            check(settings[key])
+                    for key in ('timeline', 'travel_distance_events'):
+                        for names in settings.get(key, {}).values():
+                            check(names)
+                    for entry in settings.get('looping_travel_distance_events', []):
+                        check(entry['event'])
+                if component == 'minecraft:particle_motion_collision':
+                    hits = settings.get('events', [])
+                    for hit in hits if isinstance(hits, list) else [hits]:
+                        check(hit['event'])
+            for node in events.values():
+                for child in self._children(node, external):
+                    visit(child)
+            visiting.remove(name)
+            output[name] = deepcopy(self.effects[name])
+
+        for name in self.effects if roots is None else roots:
+            visit(name)
+        return output
 
 
 def _range(value):
@@ -201,6 +329,9 @@ def point_motion(document, *, size, rate=None, **style):
     """Extract point motion only. Explicitly set visual curves and the repeat rate of bursts."""
     effect = document['particle_effect']
     comp = {k.split(':')[-1]: v for k, v in effect['components'].items()}
+    if any(effect.get('events', {}).values()) or effect.get('curves') or any(
+            key.endswith('_events') for key in comp):
+        raise ValueError('Use native execution for particle events and curves')
     local = comp.get('emitter_local_space', {})
     if (local.get('position') is not True or local.get('rotation') is not True or
             local.get('scale') or local.get('velocity')):

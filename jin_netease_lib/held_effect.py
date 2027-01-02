@@ -97,7 +97,15 @@ class Plume(object):
         return space.dot(rise, right), space.dot(rise, up), -space.dot(rise, forward)
 
 
-def particle_policy(document):
+def _expressions(value):
+    if isinstance(value, dict):
+        return any(_expressions(v) for key, v in value.items() if key != 'facing_camera_mode')
+    if isinstance(value, (list, tuple)):
+        return any(_expressions(v) for v in value)
+    return not isinstance(value, (float, int, bool))
+
+
+def particle_policy(document, mapped=False):
     """Extract a small Python-2-safe policy from the actual Bedrock resource."""
     components = document['particle_effect']['components']
     local = components.get('minecraft:emitter_local_space', {})
@@ -120,12 +128,15 @@ def particle_policy(document):
     if ('minecraft:emitter_rate_steady' not in components or
             'minecraft:emitter_lifetime_looping' not in components or
             any('collision' in name or name.endswith('_events') for name in components)
+            or any(document['particle_effect'].get('events', {}).values())
+            or document['particle_effect'].get('curves')
+            or (not mapped and _expressions(components))
             or set(local).difference(('position', 'rotation', 'velocity', 'scale'))):
         policy['native'] = True
     return policy
 
 
-def particle_index(documents):
+def particle_index(documents, mapped=()):
     """Build once on import, or pass the result to Effect for offline resource packs."""
     policies = {}
     for document in documents:
@@ -133,7 +144,7 @@ def particle_index(documents):
         if name in policies:
             raise ValueError('Duplicate particle: ' + name)
         try:
-            policies[name] = particle_policy(document)
+            policies[name] = particle_policy(document, name in mapped)
         except ValueError as error:
             raise ValueError('%s: %s' % (name, error))
     return policies

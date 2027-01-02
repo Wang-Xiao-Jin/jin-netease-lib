@@ -59,7 +59,7 @@ def check_gl(ctx, profile):
     out vec2 uv;
     in vec2 TEXCOORD_0;
     uniform float TIME;
-    uniform vec4 OVERLAY_COLOR;
+    const mat4 WORLDVIEW = mat4(1.);
     const mat4 WORLDVIEWPROJ = mat4(1.), PROJ = mat4(1.);
     void getEntitySpacePositionAndNormal(out vec4 p,out vec4 n) { p=vec4(0,0,0,1); n=p; }
     """ + source(vertex)
