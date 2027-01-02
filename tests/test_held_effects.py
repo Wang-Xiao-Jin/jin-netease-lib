@@ -29,6 +29,9 @@ class BuilderTest(unittest.TestCase):
         doc = {'particle_effect': {'components': parts, 'description': {
             'basic_render_parameters': {'material': 'particles_add'}}}}
         self.assertRaises(ValueError, point_motion, doc, size=.02)
+        self.assertRaises(ValueError, point_motion, doc, size=.02, rate=8)
+        parts['emitter_local_space'] = dict(position=True, rotation=True)
+        self.assertRaises(ValueError, point_motion, doc, size=.02)
         profile = point_motion(doc, size=.02, rate=8)
         self.assertEqual((profile.count, profile.acceleration, profile.radial), (18, (0,-6.4), (1.6,2.88)))
         self.assertIn('ray.xy', profile.shaders()[0])

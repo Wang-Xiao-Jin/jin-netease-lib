@@ -43,6 +43,15 @@ class HandEffect(object):
 
 在网易 Windows 3.10.0.503119 上，玩家可以查询 `rightitem`，附着物内部子骨骼可能返回空。先把原生持物骨骼作为对照，再查实际资源和矩阵。检查水平、仰视、俯视、近墙、挥臂、换槽和切换视角。仰视时观察全屏，头顶放大的粒子可能在平视时完全离开画面。换皮肤、平台、引擎或握姿要重新确认轴向与投影。
 
+## 以粒子资源决定空间
+
+把最终基岩版粒子 JSON 传给 `Effect.from_particle(document, offset, ...)`，或将整包资源通过 `particle_index(documents)` 提取为可随行为包分发的字典，构造 Effect 时传入 `policies=索引`。索引只保存改变选路的标志。修改 JSON 后要重建并校验索引，运行时无须读资源包文件。缺少索引的旧调用保守使用原生绑定。位置、旋转、速度继承以 [Bedrock 组件定义](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/particlesreference/particlecomponents/minecraftemitter_local_space?view=minecraft-bedrock-stable) 为准。
+
+- 未声明局部位置时，绑定发射源，已发出的粒子由引擎在世界坐标里模拟。速度继承只影响初速度。选择 GPU 或投影也不能绕过该规则。
+- 只跟随平移、继承速度、启用扩展缩放、碰撞、事件、瞬发和单次生命周期都交给原生粒子。只启用旋转而不启用局部位置属于无效组合，导入时报错。原生路径保留资源本身，不调用 [SetRelative](https://mc.163.com/dev/mcmanual/mc-dev/mcdocs/1-ModAPI/接口/特效/微软粒子.html#setrelative) 覆盖独立标志。
+- 完整局部、持续发射、无额外物理需求，才允许使用宿主配置的手持 GPU 或双距离路径。GPU 需要已有的等效材质，只适用于随手的投影效果，不会把任意三维运动转换成屏幕运动。未被明确支持的效果保留原生资源。渲染龙的 CSS 试件没有加入候选列表。
+- 手动发射资源使用自身 ID。一次性发射器自然结束后不自动重播，重新触发时调用 select。离手调用 clear 会清理本系统持有的发射器。需要离手后也保留尾迹时，单独发射脱离绑定的世界效果。
+
 ## 多后端手持特效
 
 运行时使用 `jin_netease_lib.held_effect`。每种效果一份 Effect 配置，每个活跃火口独立持有一个 HandEmitter。脚本只依赖宿主传入的客户端工厂、粒子组件、相机和可选的射线查询。模块不主动注册事件。每个火口都要注册独立的 query，初始值为 0。
@@ -50,7 +59,8 @@ class HandEffect(object):
 ```python
 from jin_netease_lib import held_effect as fx
 
-spec = fx.Effect('demo:flame', offset, rotation, gpu='query.mod.demo_gpu',
+policies = fx.particle_index(documents)
+spec = fx.Effect('demo:flame', offset, rotation, policies=policies, gpu='query.mod.demo_gpu',
                  flight=fx.Flight('variable.demo_depth', eye_y, hand_scale),
                  manual='demo:puff', dynamic='demo:dynamic',
                  projection=(tip_in_model_units, depth, eye_in_model_units, hand_fov))
@@ -66,13 +76,13 @@ hand.clear()
 
 | 选择值 | 用途及依赖 |
 | --- | --- |
-| auto | 默认按 gpu、adaptive、bound、projected、dynamic 选择已配置的路径。order 可替换顺序 |
+| auto | 默认按 gpu、adaptive、bound、dynamic 选择已配置的路径。order 可替换顺序 |
 | gpu | 由宿主确认 OpenGL 材质可用。设置开关后由附着物渲染，开关写入成功不代表着色器可见 |
 | adaptive | 常规绑定与远档共用局部参数粒子。尺寸和升程都要乘以 1 + 深度变量。eye_y 用格，trace 接受眼睛、单位方向和检测格数。无检测或有遮挡时留在近档 |
 | bound | 由引擎绑定玩家骨骼，offset 使用 CreateBindEntityNew 的格坐标，rotation 使用角度 |
 | dynamic | 指定另一份原生效果，例如动态速度积分 |
 | projected | 按 HeldProjection 的单位投影，可通过 projected_effect 使用单独校准的资源 |
-| manual | 只显式启用，每次 draw 在绑定骨骼调用一次 EmitManually，要求手动发射资源，密度随帧率变化 |
+| manual | 手动资源自动启用，其他资源只能显式指定匹配的手动版本。每次 draw 在绑定骨骼调用一次 EmitManually，要求手动发射资源，密度随帧率变化 |
 | locator | 只显式启用。传入 locator 开关并生成附着物动画控制器，在目标端确认不会从头顶发射 |
 | off | 停止所有路径 |
 
@@ -97,4 +107,4 @@ sparks = point_motion(document, size=.02, rate=8, scale=.5)
 
 每秒 rate 批，每批 batch 颗，最大同时存活数为 ceil(rate × lifetime) × batch，上限 128。用 min_lifetime 指定寿命下限，size 和 end_size 为半宽，spin 为弧度每秒，velocity、spread、acceleration 在手持投影的右上平面，drag 为线性阻力。scale 同步缩放位移与尺寸。颜色按 end 到 start 和剩余寿命的分通道 power 插值。additive 启用加法混合。独立运动仍跟随当前手部，不会留在场景中。持续发射按全局时间预热，不负责一次性定时事件。
 
-point_motion 只提取原生点发射器的运动参数，支持常量和 math.random 的数值范围、XYZ 发射方向、速度、寿命、平面重力、线性阻力。将三维方向归一化后取 XY。瞬发资源必须显式给出重复频率。尺寸、颜色、纹理、朝向与事件由宿主配置，不执行任意 MoLang。碰撞、场景残留和单次爆发优先保留原生资源。用 HeldProjection.point 取得一次性起点后由世界发射器接管。
+point_motion 只提取局部位置和旋转同时开启且无速度继承、缩放的原生点发射器的运动参数，支持常量和 math.random 的数值范围、XYZ 发射方向、速度、寿命、平面重力、线性阻力。将三维方向归一化后取 XY。瞬发资源必须显式给出重复频率。尺寸、颜色、纹理、朝向与事件由宿主配置，不执行任意 MoLang。碰撞、场景残留和单次爆发优先保留原生资源。用 HeldProjection.point 取得一次性起点后由世界发射器接管。

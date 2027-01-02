@@ -190,6 +190,10 @@ def point_motion(document, *, size, rate=None, **style):
     """Extract point motion only. Explicitly set visual curves and the repeat rate of bursts."""
     effect = document['particle_effect']
     comp = {k.split(':')[-1]: v for k, v in effect['components'].items()}
+    local = comp.get('emitter_local_space', {})
+    if (local.get('position') is not True or local.get('rotation') is not True or
+            local.get('scale') or local.get('velocity')):
+        raise ValueError('This hand shader requires local position and rotation without velocity or scale')
     if 'emitter_shape_point' not in comp or 'particle_motion_dynamic' not in comp or any(
             k in comp for k in ('particle_motion_collision', 'particle_motion_parametric')):
         raise ValueError('Use a native backend for collisions or non-point motion')

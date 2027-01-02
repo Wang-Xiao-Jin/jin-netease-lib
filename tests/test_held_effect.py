@@ -9,7 +9,11 @@ class RoutingTest(unittest.TestCase):
         self.fx = h.Effect('mod:fire', (1, -2, 3), gpu='query.mod.gpu', locator='query.mod.loc',
                            flight=h.Flight('variable.scale', -.2, 1.), dynamic='mod:spark',
                            projection=((1., 0., 1.), 5., -.2, 70.), manual='mod:puff',
-                           projected_effect='mod:world')
+                           projected_effect='mod:world', policies={
+                               'mod:fire': dict(position=True, rotation=True),
+                               'mod:world': dict(position=True, rotation=True),
+                               'mod:spark': dict(position=True, rotation=True),
+                               'mod:puff': dict(position=True, rotation=True, manual=True, native=True)})
         self.p, self.f, self.c = Mock(), Mock(), Mock()
         self.q = self.f.CreateQueryVariable.return_value
         self.e = h.HandEmitter(self.fx, self.p, self.f, 'abc', self.c, Mock(return_value=[]))
@@ -20,6 +24,62 @@ class RoutingTest(unittest.TestCase):
         self.c.GetFov.return_value = 70
         self.f.CreateActorRender.return_value.GetQueryableBoneOrientation.return_value = (
             (1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,64,1))
+
+    def spec(self, local=None, extras=None):
+        parts = {'minecraft:emitter_rate_steady': {}, 'minecraft:emitter_lifetime_looping': {}}
+        if local is not None:
+            parts['minecraft:emitter_local_space'] = local
+        parts.update(extras or {})
+        return h.Effect.from_particle({'particle_effect': {
+            'description': {'identifier': 'demo:anchor'}, 'components': parts}},
+            (1,2,3), gpu='q.gpu', flight=self.fx.flight, dynamic='mod:spark',
+            locator='q.loc', projection=self.fx.projection)
+
+    def test_world_and_mixed_spaces_keep_native_motion_for_all_preferences(self):
+        for flags in (None, {}, dict(position=False), dict(velocity=True),
+                      dict(position=True), dict(position=True, rotation=True, velocity=True),
+                      dict(position=True, rotation=True, scale=True)):
+            spec = self.spec(flags)
+            for mode in h.MODES:
+                self.assertEqual(spec.choices(mode, True), () if mode == h.OFF else (h.BOUND,))
+            engine = h.HandEmitter(spec, self.p, self.f, 'player', self.c)
+            engine.select(h.GPU, True)
+            engine.draw(1)
+            self.p.CreateBindEntityNew.assert_called_with('demo:anchor','player','rightitem',(1,2,3),(0,0,0))
+            self.p.SetRelative.assert_not_called()
+            self.q.Set.assert_not_called()
+            engine.clear()
+
+    def test_only_local_loops_use_gpu_or_depth_compensation(self):
+        local = dict(position=True, rotation=True)
+        self.assertEqual(self.spec(local).choices(h.AUTO, True), (h.GPU,h.ADAPTIVE,h.BOUND))
+        self.assertEqual(self.spec(local).choices(h.AUTO, False), (h.ADAPTIVE,h.BOUND))
+        self.assertEqual(self.spec(local, {'minecraft:particle_motion_collision': {}}).choices(
+            h.AUTO, True), (h.BOUND,))
+        self.assertEqual(h.Effect('unknown', (0,0,0), gpu='q.gpu').choices(h.AUTO, True), (h.BOUND,))
+        self.assertRaises(ValueError, self.spec, dict(rotation=True))
+        self.assertRaises(ValueError, self.spec, dict(position='false'))
+
+    def test_manual_uses_original_id_and_once_does_not_rearm_each_tick(self):
+        for manual in (True, False):
+            parts = {'minecraft:emitter_lifetime_once': {}}
+            if manual:
+                parts['minecraft:emitter_rate_manual'] = {}
+            spec = self.spec(None, parts)
+            engine = h.HandEmitter(spec, self.p, self.f, 'player', self.c)
+            self.p.reset_mock()
+            self.assertEqual(engine.select(), h.MANUAL if manual else h.BOUND)
+            engine.draw(1)
+            self.assertEqual(self.p.CreateBindEntityNew.call_args.args[0], 'demo:anchor')
+            self.assertEqual(self.p.EmitManually.called, manual)
+            self.p.Exist.return_value = False
+            engine.tick()
+            engine.draw(2)
+            self.assertEqual(self.p.CreateBindEntityNew.call_count, 1)
+            engine.select()
+            engine.draw(3)
+            self.assertEqual(self.p.CreateBindEntityNew.call_count, 2)
+            engine.clear()
 
     def test_capability_and_manual_selection(self):
         self.assertEqual(self.e.select(h.GPU, False), h.ADAPTIVE)
@@ -38,6 +98,9 @@ class RoutingTest(unittest.TestCase):
         self.q.Set.return_value = False
         self.assertEqual(self.e.select(h.AUTO, True), h.ADAPTIVE)
         self.p.CreateBindEntityNew.return_value = 0
+        self.assertEqual(self.e.draw(0), h.ADAPTIVE)
+        self.p.Create.assert_not_called()
+        self.e.select(h.PROJECTED)
         self.p.Create.return_value = 99
         self.assertEqual(self.e.draw(1), h.PROJECTED)
         self.assertEqual(self.p.Create.call_args.args[0], 'mod:world')

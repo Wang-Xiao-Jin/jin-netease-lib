@@ -9,7 +9,7 @@ AUTO, GPU, ADAPTIVE, BOUND, DYNAMIC, MANUAL, PROJECTED, LOCATOR, OFF = (
     'auto', 'gpu', 'adaptive', 'bound', 'dynamic', 'manual', 'projected', 'locator', 'off')
 MODES = (AUTO, GPU, ADAPTIVE, BOUND, DYNAMIC, MANUAL, PROJECTED, LOCATOR, OFF)
 # A locator may resolve to the actor origin. Only enable it on explicit request.
-DEFAULT_ORDER = (GPU, ADAPTIVE, BOUND, PROJECTED, DYNAMIC)
+DEFAULT_ORDER = (GPU, ADAPTIVE, BOUND, DYNAMIC)
 
 
 class Flight(object):
@@ -51,12 +51,58 @@ def axes(xyz):
     return (xyz[0], -xyz[1], -xyz[2])
 
 
+def particle_policy(document):
+    """Extract a small Python-2-safe policy from the actual Bedrock resource."""
+    components = document['particle_effect']['components']
+    local = components.get('minecraft:emitter_local_space', {})
+    if not isinstance(local, dict):
+        raise ValueError('emitter_local_space must be an object')
+    policy = {}
+    for name in ('position', 'rotation', 'velocity', 'scale'):
+        value = local.get(name, False)
+        if not isinstance(value, bool):
+            raise ValueError('emitter_local_space.%s must be boolean' % name)
+        if value:
+            policy[name] = True
+    if policy.get('rotation') and not policy.get('position'):
+        raise ValueError('Local rotation requires local position')
+    if 'minecraft:emitter_rate_manual' in components:
+        policy['manual'] = True
+    if 'minecraft:emitter_lifetime_once' in components:
+        policy['once'] = True
+    # A cyclic hand pass cannot preserve single bursts, collisions or child effects.
+    if ('minecraft:emitter_rate_steady' not in components or
+            'minecraft:emitter_lifetime_looping' not in components or
+            any('collision' in name or name.endswith('_events') for name in components)
+            or set(local).difference(('position', 'rotation', 'velocity', 'scale'))):
+        policy['native'] = True
+    return policy
+
+
+def particle_index(documents):
+    """Build once on import, or pass the result to Effect for offline resource packs."""
+    policies = {}
+    for document in documents:
+        name = document['particle_effect']['description']['identifier']
+        if name in policies:
+            raise ValueError('Duplicate particle: ' + name)
+        try:
+            policies[name] = particle_policy(document)
+        except ValueError as error:
+            raise ValueError('%s: %s' % (name, error))
+    return policies
+
+
+def _local_loop(policy):
+    return policy == {'position': True, 'rotation': True}
+
+
 class Effect(object):
     """Reusable configuration. Queries and the native effects must be installed by the host."""
 
     def __init__(self, effect, offset, rotation=(0, 0, 0), bone='rightitem', gpu=None,
                  locator=None, flight=None, dynamic=None, manual=None, projection=None,
-                 projected_effect=None, order=DEFAULT_ORDER):
+                 projected_effect=None, order=DEFAULT_ORDER, policies=None):
         if not effect or not bone or len(offset) != 3 or len(rotation) != 3 or (gpu and gpu == locator):
             raise ValueError('Invalid hand binding')
         self.order = tuple(order)
@@ -66,14 +112,32 @@ class Effect(object):
         self.gpu, self.locator, self.flight = gpu, locator, flight
         self.dynamic, self.manual, self.projection = dynamic, manual, projection
         self.projected_effect = projected_effect or effect
+        self.policies = policies or {}
+        self.policy = self.policies.get(effect, {})
+        if self.policy.get('manual'):
+            self.manual = effect
+
+    @classmethod
+    def from_particle(cls, document, offset, **options):
+        policies = particle_index([document])
+        return cls(document['particle_effect']['description']['identifier'], offset,
+                   policies=policies, **options)
 
     def choices(self, requested, gpu_ready):
         if requested not in MODES:
             raise ValueError('Unknown hand particle mode: %s' % requested)
         if requested == OFF:
             return ()
-        available = {GPU: self.gpu and gpu_ready, LOCATOR: self.locator, ADAPTIVE: self.flight,
-                     BOUND: True, MANUAL: self.manual, DYNAMIC: self.dynamic, PROJECTED: self.projection}
+        # Binding selects the *birth point*. Let the engine honor the JSON for
+        # every existing particle. SetRelative would overwrite independent axes.
+        if not _local_loop(self.policy):
+            return (MANUAL,) if self.policy.get('manual') else (BOUND,)
+        available = {GPU: self.gpu and gpu_ready, ADAPTIVE: self.flight, BOUND: True,
+                     DYNAMIC: self.dynamic and _local_loop(self.policies.get(self.dynamic)),
+                     MANUAL: self.manual and self.policies.get(self.manual) == {
+                         'position': True, 'rotation': True, 'manual': True, 'native': True},
+                     PROJECTED: self.projection and _local_loop(self.policies.get(self.projected_effect)),
+                     LOCATOR: self.locator}
         first = () if requested == AUTO else (requested,)
         return tuple(mode for mode in first + tuple(m for m in self.order if m != requested)
                      if available.get(mode))
@@ -90,6 +154,7 @@ class HandEmitter(object):
         self.emitter = self.far = self.projector = None
         self.distant = False
         self.until = 0.
+        self.finished = False
         self._choices = ()
         self._index = 0
 
@@ -133,10 +198,12 @@ class HandEmitter(object):
 
     def clear(self):
         self._release()
+        self.finished = False
         self._choices, self._index = (), 0
 
     def tick(self):
         if self.emitter and not self.particles.Exist(self.emitter):
+            self.finished = bool(self.spec.policy.get('once'))
             if self.projector:
                 self.projector.emitter = None
             self.emitter = None
@@ -146,6 +213,8 @@ class HandEmitter(object):
             self._near()
 
     def draw(self, now):
+        if self.finished:
+            return self.active
         spec, particles = self.spec, self.particles
         while self.active not in (OFF, GPU, LOCATOR):
             if self.active == PROJECTED:
